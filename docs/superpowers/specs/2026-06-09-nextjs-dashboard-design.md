@@ -8,12 +8,9 @@
 
 There is an unimplemented spec at `docs/superpowers/specs/2026-05-29-fullstack-architecture-design.md` proposing a larger architecture (Next.js BFF + FastAPI + Arq/Redis worker + Google OAuth + VPS deploy, structured as `apps/web/`, `apps/api/`, `apps/worker/`). That spec was approved as a *target* architecture but never built.
 
-This spec is **deliberately a smaller, UI-first subset** of that target, scoped to deliver the dashboard rewrite the user asked for today: terminal-aesthetic Next.js UI, thin FastAPI wrapper, local-only, no Arq, no auth, no monorepo restructure. It can be treated either as:
+This spec is **deliberately a smaller, UI-first subset** of that target, scoped to deliver the dashboard rewrite the user asked for today: terminal-aesthetic Next.js UI, thin FastAPI wrapper, local-only, no Arq, no auth, no monorepo restructure.
 
-- **Option α (recommended):** Phase 0 of the May-29 architecture. The directory layout (`src/job_hunt/api/`, `web/`) is intentionally compatible with the future `apps/` move — when Arq, OAuth, and VPS deploy land, this code lifts into `apps/api/` and `apps/web/` with the import paths shifting one level.
-- **Option β:** A replacement for the May-29 spec. The May-29 spec is then deprecated.
-
-User confirms which option during the spec-review step below.
+**Decision (locked, 2026-06-09):** Treat this spec as **Phase 0** of the May-29 architecture. The directory layout (`src/job_hunt/api/`, `web/`) is intentionally compatible with the future `apps/` move — when Arq, OAuth, and VPS deploy land, this code lifts into `apps/api/` and `apps/web/` with the import paths shifting one level. The May-29 spec remains the long-term target.
 
 ## Goal
 
