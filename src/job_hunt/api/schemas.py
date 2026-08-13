@@ -267,6 +267,12 @@ class RecommendationResponse(BaseModel):
     bestResumeName: str | None = None
 
 
+class TodayQueueItem(BaseModel):
+    job: JobResponse
+    recommendation: RecommendationResponse
+    state: ApplicationStateResponse | None = None
+
+
 class ResumeKeywordCount(BaseModel):
     keyword: str
     count: int

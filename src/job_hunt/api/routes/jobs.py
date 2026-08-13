@@ -10,12 +10,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from job_hunt.api.deps import get_db
+from job_hunt.api.routes.applications import _to_response as _tracker_to_response
 from job_hunt.api.schemas import (
     JobMatchResponse,
     JobResponse,
     RecommendationResponse,
     ScoredResumeResponse,
     SyncStatusResponse,
+    TodayQueueItem,
 )
 from job_hunt.intelligence.match_engine import (
     ScoredResume,
@@ -194,3 +196,56 @@ def get_recommendation(
         bestResumeId=rec.best_resume_id,
         bestResumeName=rec.best_resume_name,
     )
+
+
+@router.get("/api/today/queue", response_model=list[TodayQueueItem])
+def today_queue(
+    limit: int = Query(15, ge=1, le=50),
+    db: Session = Depends(get_db),
+) -> list[TodayQueueItem]:
+    jobs = db.execute(
+        select(Job).where(Job.hidden == False)  # noqa: E712
+    ).scalars().all()
+    resumes = db.execute(
+        select(Resume).where(Resume.is_active == True)  # noqa: E712
+    ).scalars().all()
+    states = {
+        ts.job_id: ts for ts in db.execute(select(TrackerState)).scalars().all()
+    }
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    items: list[TodayQueueItem] = []
+    for job in jobs:
+        ts = states.get(job.id)
+        if ts is not None and ts.hidden:
+            continue
+
+        rec = recommend_job(job, resumes, tracker_state=ts, now=now)
+        if rec.decision == "skip":
+            continue
+
+        items.append(
+            TodayQueueItem(
+                job=_to_response(job),
+                recommendation=RecommendationResponse(
+                    jobId=f"db:{job.id}",
+                    score=rec.score,
+                    decision=rec.decision,
+                    reasons=rec.reasons,
+                    matchedSkills=rec.matched_skills,
+                    missingSkills=rec.missing_skills,
+                    bestResumeId=rec.best_resume_id,
+                    bestResumeName=rec.best_resume_name,
+                ),
+                state=_tracker_to_response(ts) if ts is not None else None,
+            )
+        )
+
+    items.sort(
+        key=lambda item: (
+            item.recommendation.score,
+            (item.job.postedAt or item.job.discoveredAt or ""),
+        ),
+        reverse=True,
+    )
+    return items[:limit]
