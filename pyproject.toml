@@ -16,6 +16,12 @@ dependencies = [
     "google-auth>=2.27",
     "google-auth-oauthlib>=1.2",
     "google-api-python-client>=2.120",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.29",
+    "pdfplumber>=0.11",
+    "python-multipart>=0.0.9",
+    "langgraph>=1.2.11",
+    "langchain-ollama>=1.1.0",
 ]
 
 [dependency-groups]
@@ -24,6 +30,21 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.5",
 ]
+
+[project.optional-dependencies]
+pg = [
+    "psycopg2-binary>=2.9",
+]
+migrations = [
+    "alembic>=1.13",
+]
+all = [
+    "job-hunt[pg,migrations]",
+]
+
+[project.scripts]
+jobos-api = "job_hunt.api.app:app"
+jobos = "job_hunt.ingestion.cli:main"
 
 [tool.uv]
 package = true

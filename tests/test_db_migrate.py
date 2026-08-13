@@ -31,3 +31,19 @@ def test_migrations_idempotent(tmp_data_dir):
     with eng.connect() as c:
         applied = c.execute(text("SELECT COUNT(*) FROM schema_migrations")).scalar()
     assert applied == len(MIGRATIONS)
+
+
+def test_migration_3_adds_application_columns(tmp_data_dir):
+    db.reset_engine_for_testing()
+    db.init_db()
+    with db.engine().connect() as conn:
+        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(applications)")).all()}
+    assert {
+        "interview_rounds",
+        "offer_comp",
+        "outcome_reason",
+        "what_to_improve",
+        "tags",
+        "followup_sent_at",
+        "days_to_reply",
+    }.issubset(cols)

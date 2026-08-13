@@ -62,6 +62,11 @@ def session_scope() -> Iterator[Session]:
         session.close()
 
 
+def engine() -> Engine:
+    """Alias for get_engine(); convenience for use in tests and scripts."""
+    return get_engine()
+
+
 def reset_engine_for_testing() -> None:
     """Tests call this to force re-initialization after env changes."""
     global _engine, _SessionLocal

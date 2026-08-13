@@ -21,7 +21,14 @@ data/.gmail_token.json
 data/cron.log
 data/reports/
 data/resumes/
+data/scheduler_state.json
 .env
+
+# Local tooling / planning state (keep on disk, never commit)
+.cph/
+.superpowers/
+docs/superpowers/
+PROGRESS.md
 
 # OS / editor
 .DS_Store

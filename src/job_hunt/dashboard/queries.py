@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from job_hunt.db import session_scope
-from job_hunt.models import Application, CompanyBlocklist, Job, SavedView
+from job_hunt.models import Application, CompanyBlocklist, Job, SavedView, SkillTracker
 
 VALID_STATUSES = {
     "new",
@@ -156,6 +156,47 @@ def save_view(name: str, filters: dict[str, Any]) -> None:
 def list_saved_views() -> list[SavedView]:
     with session_scope() as s:
         rows = s.scalars(select(SavedView).order_by(SavedView.id.desc())).all()
+        for r in rows:
+            s.expunge(r)
+        return rows
+
+
+def add_skill(skill_name: str) -> SkillTracker:
+    now = datetime.utcnow()
+    with session_scope() as s:
+        skill = SkillTracker(skill_name=skill_name, stars=0, created_at=now, updated_at=now)
+        s.add(skill)
+        s.flush()
+        s.expunge(skill)
+        return skill
+
+
+def update_skill_stars(skill_id: int, stars: int) -> SkillTracker | None:
+    with session_scope() as s:
+        skill = s.get(SkillTracker, skill_id)
+        if skill is None:
+            return None
+        skill.stars = max(0, min(stars, 5))
+        skill.updated_at = datetime.utcnow()
+        s.flush()
+        s.expunge(skill)
+        return skill
+
+
+def delete_skill(skill_id: int) -> bool:
+    with session_scope() as s:
+        skill = s.get(SkillTracker, skill_id)
+        if skill is None:
+            return False
+        s.delete(skill)
+        return True
+
+
+def list_skills() -> list[SkillTracker]:
+    with session_scope() as s:
+        rows = s.scalars(
+            select(SkillTracker).order_by(SkillTracker.stars.asc(), SkillTracker.skill_name.asc())
+        ).all()
         for r in rows:
             s.expunge(r)
         return rows
