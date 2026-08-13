@@ -1,11 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  ExternalLink,
-  Bookmark,
-  CheckSquare,
   Copy,
   Check,
   ArrowRight,
@@ -19,9 +16,17 @@ import { toast } from "sonner";
 import { useJobs } from "@/lib/jobs-context";
 import { useResumes } from "@/lib/hooks/use-resumes";
 import { getBestMatch } from "@/lib/resume-scoring";
-import { FreshnessBadge } from "@/components/term/freshness-badge";
+import { fetchTodayQueue } from "@/lib/api-client";
+import { ApplyTodayQueue } from "@/components/today/apply-today-queue";
 import { cn } from "@/lib/utils";
-import type { Job, JobState } from "@/lib/types";
+import type {
+  Job,
+  JobState,
+  Recommendation,
+  RecommendationDecision,
+  ResumeMatch,
+  TodayQueueItem,
+} from "@/lib/types";
 
 // ── Utils ──────────────────────────────────────────────────────────────────
 
@@ -39,6 +44,28 @@ function computeAps(job: Job): number {
     : days <= 7 ? 0.3
     : 0.0;
   return job.matchScore * 0.7 + fresh * 0.3;
+}
+
+function fallbackRecommendation(job: Job, bestMatch: ResumeMatch | null): Recommendation {
+  const aps = computeAps(job);
+  const score = Math.round(aps * 100);
+  const reasons: string[] = [];
+  if (bestMatch) {
+    reasons.push(bestMatch.score >= 70 ? "strong resume match" : "resume match");
+  } else {
+    reasons.push("no active resume");
+  }
+  reasons.push(aps >= 0.6 ? "recently posted" : "posted earlier");
+  return {
+    jobId: job.id,
+    score,
+    decision: (aps >= 0.8 ? "apply" : "consider") as RecommendationDecision,
+    reasons,
+    matchedSkills: bestMatch?.matchedSkills ?? [],
+    missingSkills: bestMatch?.missingSkills ?? [],
+    bestResumeId: bestMatch?.resumeId ?? null,
+    bestResumeName: bestMatch?.resumeName ?? null,
+  };
 }
 
 function followUpTemplate(job: Job, state: JobState): string {
@@ -166,13 +193,15 @@ function CopyButton({ text, label = "copy" }: { text: string; label?: string }) 
   );
 }
 
-// ── Section 1: Top Opportunities ──────────────────────────────────────────
+// ── Section 1: Apply Today ────────────────────────────────────────────────
 
-function OpportunitiesSection() {
-  const { jobs, states, markApplied, saveJob, openJob } = useJobs();
+function ApplyTodaySection() {
+  const { jobs, states, markApplied, saveJob, openJob, rejectJob } = useJobs();
   const { resumes } = useResumes();
+  const [liveItems, setLiveItems] = useState<TodayQueueItem[] | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
 
-  const ranked = useMemo(() => {
+  const fallback = useMemo<TodayQueueItem[]>(() => {
     return jobs
       .filter((j) => {
         const s = states[j.id];
@@ -180,26 +209,58 @@ function OpportunitiesSection() {
       })
       .map((j) => ({
         job: j,
-        aps: computeAps(j),
-        bestMatch: getBestMatch(resumes, j),
+        recommendation: fallbackRecommendation(j, getBestMatch(resumes, j)),
+        state: null,
       }))
-      .sort((a, b) => b.aps - a.aps)
+      .sort((a, b) => b.recommendation.score - a.recommendation.score)
       .slice(0, 15);
   }, [jobs, states, resumes]);
 
-  if (ranked.length === 0) {
-    return (
-      <Card>
-        <SectionTitle count={0}>Top Opportunities</SectionTitle>
-        <EmptyRow>Inbox is clear — no unhandled jobs.</EmptyRow>
-      </Card>
-    );
-  }
+  useEffect(() => {
+    let cancelled = false;
+    fetchTodayQueue(15)
+      .then((items) => {
+        if (!cancelled) setLiveItems(items);
+      })
+      .catch(() => {
+        if (!cancelled) setUnavailable(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const items = liveItems ?? fallback;
+
+  const companyFor = (jobId: string) =>
+    items.find((i) => i.job.id === jobId)?.job.company ?? "job";
+
+  const removeFromLive = (jobId: string) => {
+    if (liveItems) setLiveItems(liveItems.filter((i) => i.job.id !== jobId));
+  };
+
+  const handleApply = (jobId: string) => {
+    markApplied(jobId);
+    toast.success(`Applied → ${companyFor(jobId)}`);
+    removeFromLive(jobId);
+  };
+
+  const handleSave = (jobId: string) => {
+    saveJob(jobId);
+    toast.success(`Saved → ${companyFor(jobId)}`);
+    removeFromLive(jobId);
+  };
+
+  const handleSkip = (jobId: string) => {
+    rejectJob(jobId);
+    toast.success(`Skipped → ${companyFor(jobId)}`);
+    removeFromLive(jobId);
+  };
 
   return (
     <Card>
       <SectionTitle
-        count={ranked.length}
+        count={items.length}
         countTone="green"
         action={
           <Link href="/inbox" className="flex items-center gap-1 text-[10px] text-[var(--text-mute)] hover:text-[var(--text-dim)]">
@@ -207,99 +268,31 @@ function OpportunitiesSection() {
           </Link>
         }
       >
-        Top Opportunities
+        Apply Today
       </SectionTitle>
 
       {/* column headers */}
-      <div className="mb-1.5 grid grid-cols-[1.5rem_1fr_3.5rem_3rem_auto] items-center gap-2 px-0.5 text-[9px] uppercase tracking-wide text-[var(--text-mute)]">
-        <span>#</span>
+      <div className="mb-1.5 grid grid-cols-[3.25rem_1fr_auto] items-center gap-2 px-0.5 text-[9px] uppercase tracking-wide text-[var(--text-mute)]">
+        <span>Score</span>
         <span>Company / Role</span>
-        <span className="text-right">APS</span>
-        <span className="text-right">CV</span>
-        <span />
+        <span>Actions</span>
       </div>
 
-      <div className="divide-y divide-[var(--border-dim)]">
-        {ranked.map(({ job, aps, bestMatch }, i) => (
-          <div key={job.id} className="group grid grid-cols-[1.5rem_1fr_3.5rem_3rem_auto] items-center gap-2 py-2">
-            {/* rank */}
-            <span className="font-mono text-[9.5px] text-[var(--text-mute)]">
-              {String(i + 1).padStart(2, "0")}
-            </span>
+      {unavailable && items.length > 0 && (
+        <div className="mb-1.5 text-[9.5px] text-[var(--text-mute)]">
+          Live recommendations unavailable — showing local estimates.
+        </div>
+      )}
 
-            {/* company + role */}
-            <div className="min-w-0">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-[11px] font-medium text-[var(--cyan)]">
-                  {job.company}
-                </span>
-                <span className="truncate font-mono text-[10.5px] text-[var(--text-dim)]">
-                  {job.title}
-                </span>
-              </div>
-              <div className="mt-0.5 flex items-center gap-1.5">
-                <FreshnessBadge discoveredAt={job.discoveredAt} />
-                <span className="text-[9px] text-[var(--text-mute)]">
-                  {job.workMode === "remote" ? (
-                    <span className="text-green-400/70">remote</span>
-                  ) : (
-                    job.workMode
-                  )}
-                </span>
-                {job.salary && (
-                  <span className="text-[9px] text-[var(--text-mute)]">· {job.salary}</span>
-                )}
-              </div>
-            </div>
-
-            {/* APS */}
-            <span className="text-right font-mono text-[10.5px] tabular-nums text-[var(--text-dim)]">
-              {Math.round(aps * 100)}
-            </span>
-
-            {/* CV match */}
-            <span
-              className={cn(
-                "text-right font-mono text-[10.5px] tabular-nums",
-                bestMatch === null
-                  ? "text-[var(--text-mute)]"
-                  : bestMatch.score >= 70
-                    ? "text-green-400"
-                    : bestMatch.score >= 40
-                      ? "text-amber-400"
-                      : "text-[var(--text-dim)]",
-              )}
-            >
-              {bestMatch ? `${bestMatch.score}%` : "—"}
-            </span>
-
-            {/* actions */}
-            <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-              <button
-                onClick={() => openJob(job.id)}
-                title="Open ATS"
-                className="rounded p-1 text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-              <button
-                onClick={() => { saveJob(job.id); toast.success(`Saved → ${job.company}`); }}
-                title="Save"
-                className="rounded p-1 text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]"
-              >
-                <Bookmark className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-              <button
-                onClick={() => { markApplied(job.id); toast.success(`Applied → ${job.company}`); }}
-                title="Mark applied"
-                className="rounded p-1 text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-green-400"
-              >
-                <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
+      <ApplyTodayQueue
+        items={items}
+        unavailable={unavailable}
+        onApply={handleApply}
+        onSave={handleSave}
+        onSkip={handleSkip}
+        onSnooze={() => {}}
+        onOpen={openJob}
+      />
     </Card>
   );
 }
@@ -896,9 +889,9 @@ export function TodayShell() {
     <div className="mx-auto max-w-[1400px] px-4 py-5">
       <PageHeader />
 
-      {/* Primary: Opportunities full-width */}
+      {/* Primary: Apply Today full-width */}
       <div className="mb-4">
-        <OpportunitiesSection />
+        <ApplyTodaySection />
       </div>
 
       {/* Secondary row: Follow-ups | Attention | Interviews */}
