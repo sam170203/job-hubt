@@ -256,6 +256,17 @@ class JobMatchResponse(BaseModel):
     matches: list[ScoredResumeResponse]
 
 
+class RecommendationResponse(BaseModel):
+    jobId: str
+    score: int
+    decision: str
+    reasons: list[str]
+    matchedSkills: list[str]
+    missingSkills: list[str]
+    bestResumeId: str | None = None
+    bestResumeName: str | None = None
+
+
 class ResumeKeywordCount(BaseModel):
     keyword: str
     count: int

@@ -13,6 +13,7 @@ from job_hunt.api.deps import get_db
 from job_hunt.api.schemas import (
     JobMatchResponse,
     JobResponse,
+    RecommendationResponse,
     ScoredResumeResponse,
     SyncStatusResponse,
 )
@@ -21,7 +22,8 @@ from job_hunt.intelligence.match_engine import (
     match_resume_to_job,
     rank_resumes,
 )
-from job_hunt.models import Job, Resume
+from job_hunt.intelligence.recommendations import recommend_job
+from job_hunt.models import Job, Resume, TrackerState
 
 router = APIRouter()
 
@@ -162,4 +164,33 @@ def match_job_to_resumes(
             )
             for s in ranked
         ]
+    )
+
+
+@router.get("/api/jobs/{job_id}/recommendation", response_model=RecommendationResponse)
+def get_recommendation(
+    job_id: int,
+    db: Session = Depends(get_db),
+) -> RecommendationResponse:
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    resumes = db.execute(
+        select(Resume).where(Resume.is_active == True)  # noqa: E712
+    ).scalars().all()
+    tracker_state = db.scalar(select(TrackerState).where(TrackerState.job_id == job.id))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    rec = recommend_job(job, resumes, tracker_state, now)
+
+    return RecommendationResponse(
+        jobId=f"db:{job.id}",
+        score=rec.score,
+        decision=rec.decision,
+        reasons=rec.reasons,
+        matchedSkills=rec.matched_skills,
+        missingSkills=rec.missing_skills,
+        bestResumeId=rec.best_resume_id,
+        bestResumeName=rec.best_resume_name,
     )
