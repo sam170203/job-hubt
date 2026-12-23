@@ -224,6 +224,26 @@ def m7_add_tracker_feedback_links(conn: Connection) -> None:
         _add_col_if_missing(conn, table, "tracker_state_id", "INTEGER REFERENCES tracker_states(id)")
 
 
+def m8_daily_workflow(conn: Connection) -> None:
+    """Snooze column, plus history for rows that predate ``tracker_events``.
+
+    The new tables come from ``Base.metadata.create_all``. Only timestamps we
+    really recorded are backfilled; later stages have no known date.
+    """
+    _add_col_if_missing(conn, "tracker_states", "snoozed_until", "DATETIME")
+    if not _table_exists(conn, "tracker_events"):
+        return
+    for column, stage in (("saved_at", "Interested"), ("applied_at", "Applied")):
+        conn.execute(
+            text(
+                "INSERT INTO tracker_events (job_id, kind, from_stage, to_stage, happened_at) "
+                f"SELECT job_id, 'stage', NULL, :stage, {column} FROM tracker_states "
+                f"WHERE {column} IS NOT NULL"
+            ),
+            {"stage": stage},
+        )
+
+
 MIGRATIONS: list[Migration] = [
     (
         1,
@@ -248,6 +268,7 @@ MIGRATIONS: list[Migration] = [
         "link feedback records to tracker state via tracker_state_id",
         m7_add_tracker_feedback_links,
     ),
+    (8, "daily workflow: snooze column and tracker history backfill", m8_daily_workflow),
 ]
 
 

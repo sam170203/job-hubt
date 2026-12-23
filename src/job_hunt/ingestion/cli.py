@@ -195,6 +195,7 @@ def _cmd_top20() -> None:
 
 def _cmd_follow_up(args: argparse.Namespace) -> None:
     from job_hunt.followup import dry_run_summary, get_eligible, send_follow_up
+    from job_hunt.tracker.recipients import resolve_recruiter_email
 
     if args.dry_run or not args.send:
         result = dry_run_summary(priority=args.priority, limit=args.limit)
@@ -207,14 +208,22 @@ def _cmd_follow_up(args: argparse.Namespace) -> None:
         print("No eligible follow-ups.")
         return
 
-    sent = 0
+    counts = {"sent": 0, "drafted": 0, "failed": 0}
     for e in eligible:
-        ok = send_follow_up(e, dry_run=False)
-        if ok:
-            sent += 1
-        print(f"  {'✓' if ok else '✗'} [{e.priority}] {e.company} — {e.title}")
+        with session_scope() as s:
+            email, _name = resolve_recruiter_email(s, e.job_id, e.company)
+        if email and input(f"  Send to {email} ({e.company} — {e.title})? [y/N] ").lower() != "y":
+            email = None
+        outcome = send_follow_up(e, contact_email=email)
+        counts[outcome] = counts.get(outcome, 0) + 1
+        print(f"  [{outcome}] P{e.priority} {e.company} — {e.title}")
 
-    print(f"\nSent {sent}/{len(eligible)} follow-ups.")
+    print(
+        f"\nSent {counts['sent']}, saved {counts['drafted']} as Gmail drafts, "
+        f"failed {counts['failed']}."
+    )
+    if counts["drafted"]:
+        print("Drafts are not counted as sent: open Gmail, add the address and send them.")
 
 
 def _cmd_ghost(args: argparse.Namespace) -> None:

@@ -22,6 +22,8 @@ def _make_engine() -> Engine:
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # The API and the scraper write to the same file; wait instead of failing.
+        cur.execute("PRAGMA busy_timeout=5000")
         cur.close()
 
     return engine

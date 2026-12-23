@@ -190,8 +190,7 @@ class TestSendFollowUp:
         _make_app(job_id=jid, applied_days_ago=8)
         eligible = get_eligible(priority=1)
         assert len(eligible) == 1
-        ok = send_follow_up(eligible[0], dry_run=True)
-        assert ok is True
+        assert send_follow_up(eligible[0], dry_run=True) == "dry_run"
 
     def test_send_updates_followup_sent_at(self):
         jid = _make_job()

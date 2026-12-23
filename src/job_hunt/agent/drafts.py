@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 from job_hunt.agent.candidates import Candidate
-from job_hunt.followup.templates import followup_one, followup_two, scheduling_nudge
+from job_hunt.followup.templates import (
+    followup_one,
+    followup_two,
+    outreach_intro,
+    scheduling_nudge,
+)
+from job_hunt.settings import sender_name
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +32,7 @@ You draft short, professional, friendly recruiter emails. Return ONLY JSON:
 
 Context:
 - Intent: {intent}
-- Sender name: Saksham
+- Sender name: {sender}
 - Company: {company}
 - Role: {title}
 - Contact: {contact}
@@ -111,6 +117,7 @@ def _build_prompt(c: Candidate, subject: str, body: str) -> str:
     applied = c.applied_at.strftime("%B %d, %Y") if c.applied_at else "n/a"
     contact = c.contact_name or "unknown"
     return _PROMPT_TEMPLATE.format(
+        sender=sender_name(),
         intent=intent,
         company=c.company,
         title=c.title,
@@ -132,25 +139,7 @@ def _template(c: Candidate) -> tuple[str, str]:
         if c.priority == 3:
             return scheduling_nudge(c.company, c.title, c.contact_name)
         return followup_one(c.company, c.title, applied_str, c.contact_name)
-    return _outreach_template(c)
-
-
-def _outreach_template(c: Candidate) -> tuple[str, str]:
-    greeting = f"Hi {c.contact_name}," if c.contact_name else "Hello,"
-    subject = f"Reaching out — {c.title} at {c.company}"
-    body = f"""\
-{greeting}
-
-I'm a software engineer with hands-on experience building production
-systems, and I've been following {c.company}'s work in this space.
-I noticed the {c.title} role and would love to introduce myself.
-
-Is now a good time for a brief chat?
-
-Best,
-Saksham
-"""
-    return subject, body
+    return outreach_intro(c.company, c.title, c.contact_name)
 
 
 def _parse_llm_output(raw: str) -> tuple[str | None, str | None]:

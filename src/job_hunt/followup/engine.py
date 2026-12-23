@@ -23,6 +23,7 @@ from job_hunt.models import Application, Job, RejectionDetail
 log = logging.getLogger(__name__)
 
 FollowUpPriority = Literal[1, 2, 3, 4]
+FollowUpResult = Literal["sent", "drafted", "dry_run", "failed"]
 
 
 @dataclass
@@ -150,7 +151,6 @@ def _query_priority_3(session, now: datetime, limit: int) -> list[EligibleFollow
         )
         .correlate(Application)
     )
-    now - timedelta(days=5)
     stmt = (
         select(
             Application.id,
@@ -228,60 +228,51 @@ def _build_eligible(row, priority: FollowUpPriority, reason: str) -> EligibleFol
 # ── Sending ────────────────────────────────────────────────────────────────
 
 
+def render_follow_up(eligible: EligibleFollowUp) -> tuple[str, str] | None:
+    """Subject and body for a follow-up, or None if the tier has no template."""
+    applied_str = eligible.applied_at.strftime("%B %d") if eligible.applied_at else "recently"
+    if eligible.priority == 1:
+        return followup_one(eligible.company, eligible.title, applied_str)
+    if eligible.priority == 2:
+        return followup_two(eligible.company, eligible.title)
+    return None
+
+
 def send_follow_up(
     eligible: EligibleFollowUp,
     contact_email: str | None = None,
     dry_run: bool = False,
-) -> bool:
-    """Send or simulate a follow-up for an eligible application.
+) -> FollowUpResult:
+    """Send a follow-up, or save a Gmail draft when no address is known.
 
-    Args:
-        eligible: The eligible follow-up to send.
-        contact_email: If set, sends the email. If None, creates a draft.
-        dry_run: If True, just logs what would be done.
-
-    Returns:
-        True if the action succeeded or was simulated.
+    Only ``"sent"`` records the follow-up. A draft has not reached anyone, so
+    the application stays due.
     """
-    applied_str = eligible.applied_at.strftime("%B %d") if eligible.applied_at else "recently"
-
-    if eligible.priority == 1:
-        subject, body = followup_one(eligible.company, eligible.title, applied_str)
-    elif eligible.priority == 2:
-        subject, body = followup_two(eligible.company, eligible.title)
-    else:
-        log.warning("Priority %s not supported for sending (no template)", eligible.priority)
-        return False
+    rendered = render_follow_up(eligible)
+    if rendered is None:
+        log.warning("Priority %s has no email template", eligible.priority)
+        return "failed"
+    subject, body = rendered
 
     if dry_run:
         log.info(
-            "DRY-RUN: would send follow-up #%s to %s for %s — %s",
+            "DRY-RUN: would %s follow-up #%s for %s — %s",
+            "send" if contact_email else "draft",
             eligible.priority,
-            contact_email or "<no-email>",
             eligible.company,
             subject,
         )
-        return True
+        return "dry_run"
+
+    from job_hunt.followup.gmail_send import create_draft, send_email
 
     if contact_email:
-        from job_hunt.followup.gmail_send import send_email
+        if not send_email(to=contact_email, subject=subject, body=body):
+            return "failed"
+        _record_sent(eligible.application_id)
+        return "sent"
 
-        ok = send_email(to=contact_email, subject=subject, body=body)
-        if ok:
-            _record_sent(eligible.application_id)
-        return ok
-    else:
-        from job_hunt.followup.gmail_send import create_draft
-
-        draft_id = create_draft(
-            to="recruiter@example.com",  # placeholder — user edits before sending
-            subject=subject,
-            body=body,
-        )
-        if draft_id:
-            _record_sent(eligible.application_id)
-            return True
-        return False
+    return "drafted" if create_draft(to=None, subject=subject, body=body) else "failed"
 
 
 def _record_sent(application_id: int) -> None:

@@ -6,6 +6,8 @@ Templates reference {placeholders} for per-application personalisation.
 
 from __future__ import annotations
 
+from job_hunt.settings import sender_name
+
 
 def followup_one(
     company: str,
@@ -26,7 +28,7 @@ and wanted to check in. I'm particularly excited about the work
 Happy to provide any additional information that would be helpful in evaluating my application.
 
 Best,
-Saksham
+{sender_name()}
 """
     return subject, body
 
@@ -49,7 +51,7 @@ production systems aligns well with what the team is working on.
 Is there any update on the timeline?
 
 Thanks,
-Saksham
+{sender_name()}
 """
     return subject, body
 
@@ -81,6 +83,29 @@ Any of these work for the team?"""
 I'm excited to move forward! {availability}
 
 Best,
-Saksham
+{sender_name()}
+"""
+    return subject, body
+
+
+def outreach_intro(
+    company: str,
+    role: str,
+    contact_name: str | None = None,
+) -> tuple[str, str]:
+    """First contact about a role the user has not applied to yet."""
+    greeting = f"Hi {contact_name}," if contact_name else "Hello,"
+    subject = f"Reaching out — {role} at {company}"
+    body = f"""\
+{greeting}
+
+I'm a software engineer with hands-on experience building production
+systems, and I've been following {company}'s work in this space.
+I noticed the {role} role and would love to introduce myself.
+
+Is now a good time for a brief chat?
+
+Best,
+{sender_name()}
 """
     return subject, body
