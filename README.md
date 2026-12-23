@@ -1,69 +1,70 @@
-# job-hunt
+# JobOS
 
-Semi-automated personal job-hunt system. Local-first. Python + SQLite + Streamlit.
+A private job-hunt app for one person. It collects job posts, scores them against
+your resumes, and helps you act on them every day: apply, save, skip or snooze,
+get reminders, write follow-up emails, and review each week.
 
-See `docs/superpowers/specs/2026-05-26-job-hunt-system-design.md` for the full design.
+Your data stays in one folder on your computer. **An email goes out only when you
+press send.**
 
-## Quick start
+## Start it (Docker)
+
+```bash
+cp .env.example .env
+docker compose up --build --detach --wait api web
+docker compose run --rm api jobos set-password      # choose your password
+docker compose up --detach                          # also starts the daily job search
+```
+
+Open <http://localhost:3000>. More in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Start it (development)
+
+Needs [uv](https://docs.astral.sh/uv/), Node 22 and pnpm 12.
 
 ```bash
 uv sync
-uv run python -c "from job_hunt.db import init_db; init_db()"
-uv run streamlit run src/job_hunt/dashboard/app.py
+uv run jobos set-password
+uv run uvicorn job_hunt.api.app:app --reload        # terminal 1, port 8000
+cd web && pnpm install && pnpm dev                  # terminal 2, port 3000
 ```
 
-## Daily scrape
+## Commands
 
-```bash
-scripts/run_scrapers.sh
-```
+| Command | What it does |
+| --- | --- |
+| `jobos scrape` | Find new jobs and add them to your inbox |
+| `jobos scrape --source hn careers` | Search only some sources |
+| `jobos set-password` | Set or change the password; signs everyone out |
+| `jobos backup FILE` | Copy the database safely while it is in use |
+
+Run them with `uv run` in front, or `docker compose run --rm api` in Docker.
+What to search for is set in `config/*.yaml`.
+
+## Gmail (optional)
+
+1. In [Google Cloud](https://console.cloud.google.com), create a project, enable the
+   Gmail API, and create an OAuth client of type **Desktop App**. Download its JSON file.
+2. Put the path in `.env` as `GMAIL_CLIENT_SECRETS_PATH`.
+3. `uv run python scripts/setup_gmail.py` lets JobOS **read** job emails.
+4. `uv run python scripts/setup_gmail.py --send` also lets it **send** emails you approve.
+
+A browser opens, so run these on your own computer. The two permissions are saved
+separately in `data/`; without them you can still write drafts and copy them.
 
 ## Tests
 
 ```bash
-uv run pytest
+uv run ruff check . && uv run mypy && uv run pytest
+cd web && pnpm lint && pnpm typecheck && pnpm e2e:build && pnpm e2e
 ```
 
-## Install the `job-hunt` terminal command
+`pnpm e2e` drives a real browser against the real API with a throwaway database.
+Run `pnpm exec playwright install chromium` once before it.
 
-```bash
-scripts/install_command.sh
-source ~/.zshrc
-job-hunt
-```
+## More
 
-This adds an alias to `~/.zshrc` so you can launch the dashboard from anywhere with `job-hunt`.
-
-## Schedule the daily scrape
-
-Add this to your crontab (`crontab -e`):
-
-```cron
-0 9 * * * cd /Users/saksham/creative-task/job-hunt && scripts/run_scrapers.sh >> data/cron.log 2>&1
-```
-
-Logs land in `data/cron.log`.
-
-**Note:** The user installs the cron line manually — the codebase never touches the system crontab.
-
-## Gmail integration (one-time setup, optional)
-
-The Gmail scraper aggregates recruiter outreach and job-alert digests from your inbox.
-
-**One-time setup:**
-
-1. Go to https://console.cloud.google.com and create a project.
-2. Enable the Gmail API.
-3. Create an OAuth 2.0 Client ID (type: **Desktop App**).
-4. Download the `client_secret_*.json` file.
-5. Set in `.env`:
-   ```bash
-   GMAIL_CLIENT_SECRETS_PATH=/path/to/client_secret_xxx.json
-   ```
-6. Run:
-   ```bash
-   uv run python scripts/setup_gmail.py
-   ```
-   Browser opens; sign in and grant **read-only** Gmail access. Token is saved to `data/.gmail_token.json` (gitignored).
-
-After setup, the daily cron will include Gmail in its scrape.
+- [How it is built](docs/ARCHITECTURE.md)
+- [Running it for real: HTTPS, backups, updates](docs/DEPLOYMENT.md)
+- [A 5-minute demo](docs/DEMO.md)
+- [Known limitations](docs/LIMITATIONS.md)

@@ -84,3 +84,18 @@ def test_set_password(monkeypatch, answers, code):
     assert run_cli(monkeypatch, "set-password") == code
     with session_scope() as s:
         assert is_configured(s) is (code == 0)
+
+
+def test_backup_is_a_working_copy_and_never_overwrites(monkeypatch, tmp_path):
+    import sqlite3
+
+    init_db()
+    with session_scope() as s:
+        from job_hunt.auth.service import set_password
+
+        set_password(s, "long enough pw")
+    target = tmp_path / "copy.db"
+    assert run_cli(monkeypatch, "backup", str(target)) == 0
+    with sqlite3.connect(target) as copy:
+        assert copy.execute("SELECT COUNT(*) FROM auth_credentials").fetchone() == (1,)
+    assert run_cli(monkeypatch, "backup", str(target)) == 1

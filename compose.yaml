@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    image: jobos-api
+    restart: unless-stopped
+    env_file: [{ path: .env, required: false }]
+    environment: &paths
+      JOB_HUNT_DATA_DIR: /data
+    volumes: ["./data:/data"]
+    # Not published: only the web container talks to it.
+
+  web:
+    build: ./web
+    image: jobos-web
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    # This machine only. For other devices, put an HTTPS proxy in front.
+    ports: ["127.0.0.1:${JOBOS_PORT:-3000}:3000"]
+
+  scraper:
+    image: jobos-api
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    env_file: [{ path: .env, required: false }]
+    environment: *paths
+    volumes: ["./data:/data"]
+    command: ["jobos", "scrape", "--every-hours", "24"]
+    healthcheck: { disable: true }

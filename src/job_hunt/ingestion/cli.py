@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import logging
 import signal
+import sqlite3
 import sys
 import threading
+from pathlib import Path
 
 from sqlalchemy import text
 
 from job_hunt.db import init_db, session_scope
 from job_hunt.observability import configure_logging
+from job_hunt.settings import get_data_dir
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +82,9 @@ def main() -> None:
 
     sub.add_parser("set-password", help="Set the website password (signs everyone out)")
 
+    backup_parser = sub.add_parser("backup", help="Copy the database safely while it is in use")
+    backup_parser.add_argument("file", type=Path, help="New file to write")
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -89,6 +96,8 @@ def main() -> None:
 
     if args.command == "scrape":
         sys.exit(_cmd_scrape(args))
+    elif args.command == "backup":
+        sys.exit(_cmd_backup(args.file))
     elif args.command == "set-password":
         sys.exit(_cmd_set_password())
     elif args.command == "ingest":
@@ -134,6 +143,20 @@ def _cmd_scrape(args: argparse.Namespace) -> int:
         print(f"[{name}] FAILED {error}")
     print(f"New jobs: {report.pipeline.promoted}, duplicates: {report.pipeline.duplicates}")
     return 0 if report.ok else 1
+
+
+def _cmd_backup(target: Path) -> int:
+    if target.exists():
+        print(f"{target} already exists; choose a new name.", file=sys.stderr)
+        return 1
+    with (
+        contextlib.closing(sqlite3.connect(get_data_dir() / "jobs.db")) as source,
+        contextlib.closing(sqlite3.connect(target)) as copy,
+    ):
+        source.backup(copy)
+    target.chmod(0o600)
+    print(f"Saved {target}. Resume PDFs are separate: {get_data_dir() / 'resumes'}")
+    return 0
 
 
 def _cmd_set_password() -> int:
