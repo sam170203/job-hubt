@@ -75,12 +75,15 @@ def list_jobs(
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     q: str | None = Query(None),
+    tracked: bool = Query(False, description="Only jobs the user has acted on"),
     db: Session = Depends(get_db),
 ) -> list[JobResponse]:
     stmt = select(Job).where(Job.hidden == False)  # noqa: E712
     if q:
         pattern = f"%{q}%"
         stmt = stmt.where(Job.company.ilike(pattern) | Job.title.ilike(pattern))
+    if tracked:
+        stmt = stmt.where(Job.id.in_(select(TrackerState.job_id)))
     stmt = stmt.order_by(Job.scraped_at.desc()).offset(offset).limit(limit)
     jobs = db.execute(stmt).scalars().all()
     return [_to_response(j) for j in jobs]

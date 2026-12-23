@@ -6,6 +6,8 @@ import { StatusBar } from "@/components/chrome/status-bar";
 import { TopNav } from "@/components/chrome/top-nav";
 import { HintBar } from "@/components/chrome/hint-bar";
 import { Toaster } from "sonner";
+import { AuthGate } from "@/components/auth/auth-gate";
+import { OfflineBanner } from "@/components/chrome/offline-banner";
 import { JobsProvider } from "@/lib/jobs-context";
 import "./globals.css";
 
@@ -36,10 +38,12 @@ export default function RootLayout({
     >
       <body className="min-h-full bg-background text-foreground">
         <TooltipProvider delayDuration={120}>
+          <AuthGate>
           <JobsProvider>
             <div className="relative flex min-h-screen flex-col">
               <StatusBar />
               <TopNav />
+              <OfflineBanner />
               <main className="flex-1">{children}</main>
               <HintBar />
             </div>
@@ -58,6 +62,7 @@ export default function RootLayout({
               }}
             />
           </JobsProvider>
+          </AuthGate>
         </TooltipProvider>
       </body>
     </html>

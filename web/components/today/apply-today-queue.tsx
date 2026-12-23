@@ -1,14 +1,14 @@
 import { Bookmark, CheckSquare, Clock, ExternalLink, EyeOff } from "lucide-react";
+import { SnoozeMenu } from "@/components/today/snooze-menu";
 import { cn } from "@/lib/utils";
 import type { RecommendationDecision, TodayQueueItem } from "@/lib/types";
 
 export interface ApplyTodayQueueProps {
   items: TodayQueueItem[];
-  unavailable?: boolean;
   onApply: (jobId: string) => void;
   onSave: (jobId: string) => void;
   onSkip: (jobId: string) => void;
-  onSnooze: (jobId: string) => void;
+  onSnooze: (jobId: string, until: string) => void;
   onOpen: (jobId: string) => void;
 }
 
@@ -40,7 +40,7 @@ function ApplyTodayRow({
   onApply: (jobId: string) => void;
   onSave: (jobId: string) => void;
   onSkip: (jobId: string) => void;
-  onSnooze: (jobId: string) => void;
+  onSnooze: (jobId: string, until: string) => void;
   onOpen: (jobId: string) => void;
 }) {
   const { job, recommendation, state } = item;
@@ -50,7 +50,7 @@ function ApplyTodayRow({
   const alreadyTracked = state?.stage != null;
 
   return (
-    <div className="group grid grid-cols-[3.25rem_1fr_auto] items-center gap-2 py-2">
+    <div className="group grid grid-cols-[5.75rem_1fr_auto] items-center gap-2 py-2">
       {/* score + decision */}
       <div className="flex items-center gap-1.5">
         <span className="font-mono text-[13px] font-medium tabular-nums text-[var(--text)]">
@@ -96,10 +96,11 @@ function ApplyTodayRow({
       </div>
 
       {/* actions */}
-      <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 [@media(hover:none)]:opacity-100">
         <button
           onClick={() => onOpen(job.id)}
           title="Open ATS"
+          aria-label={`Open ATS ${job.company}`}
           className={iconButton("hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]")}
         >
           <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -107,6 +108,7 @@ function ApplyTodayRow({
         <button
           onClick={() => onApply(job.id)}
           title="Apply"
+          aria-label={`Apply ${job.company}`}
           className={iconButton("hover:bg-[var(--bg-2)] hover:text-green-400")}
         >
           <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -115,6 +117,7 @@ function ApplyTodayRow({
           <button
             onClick={() => onSave(job.id)}
             title="Save"
+          aria-label={`Save ${job.company}`}
             className={iconButton("hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]")}
           >
             <Bookmark className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -123,21 +126,20 @@ function ApplyTodayRow({
         <button
           onClick={() => onSkip(job.id)}
           title="Skip"
+          aria-label={`Skip ${job.company}`}
           className={iconButton("hover:bg-[var(--bg-2)] hover:text-red-400")}
         >
           <EyeOff className="h-3.5 w-3.5" strokeWidth={1.5} />
         </button>
-        <button
-          onClick={() => onSnooze(job.id)}
-          disabled
-          title="Snooze coming with reminders"
-          className={cn(
-            iconButton(""),
-            "cursor-not-allowed opacity-40",
-          )}
-        >
-          <Clock className="h-3.5 w-3.5" strokeWidth={1.5} />
-        </button>
+        <SnoozeMenu onPick={(until) => onSnooze(job.id, until)}>
+          <button
+            title="Snooze"
+            aria-label={`Snooze ${job.company}`}
+            className={iconButton("hover:bg-[var(--bg-2)] hover:text-[var(--amber)]")}
+          >
+            <Clock className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
+        </SnoozeMenu>
       </div>
     </div>
   );
@@ -145,7 +147,6 @@ function ApplyTodayRow({
 
 export function ApplyTodayQueue({
   items,
-  unavailable,
   onApply,
   onSave,
   onSkip,
@@ -155,9 +156,7 @@ export function ApplyTodayQueue({
   if (items.length === 0) {
     return (
       <div className="py-5 text-center text-[11px] text-[var(--text-mute)]">
-        {unavailable
-          ? "Apply Today is unavailable right now."
-          : "Inbox is clear — no unhandled jobs."}
+        Nothing to apply to right now. New jobs appear here after the next search.
       </div>
     );
   }

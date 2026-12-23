@@ -5,6 +5,7 @@ import {
   Bookmark,
   CheckCheck,
   CheckSquare,
+  Clock,
   ExternalLink,
   EyeOff,
   RotateCcw,
@@ -16,6 +17,8 @@ import { MatchScore } from "@/components/term/match-score";
 import { SkillChip } from "@/components/term/skill-chip";
 import { TimeAgo } from "@/components/term/time-ago";
 import { cn } from "@/lib/utils";
+import { SnoozeMenu } from "@/components/today/snooze-menu";
+import { formatWhen } from "@/lib/snooze";
 import { rankResumesForJob } from "@/lib/resume-scoring";
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -24,6 +27,7 @@ const SOURCE_LABEL: Record<string, string> = {
   wellfound: "wellfound",
   x: "x.com",
   gmail: "gmail",
+  hn: "hacker news",
 };
 
 export function JobDetailPanel({
@@ -35,9 +39,9 @@ export function JobDetailPanel({
   job: Job;
   state: JobState | undefined;
   resumes?: Resume[];
-  onMarkApplied?: (job: Job) => void;
+  onMarkApplied: (job: Job) => void;
 }) {
-  const { saveJob, openJob, markApplied, rejectJob, unrejectJob } = useJobs();
+  const { saveJob, openJob, rejectJob, unrejectJob, snoozeJob } = useJobs();
   const rankedResumes = resumes.length > 0 ? rankResumesForJob(resumes, job) : [];
   const stage = state?.stage ?? null;
   const isApplied = !!(stage && stage !== "Interested");
@@ -51,7 +55,7 @@ export function JobDetailPanel({
         <div className="mb-4 flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-mute)]">
           <span className="text-[var(--text-dim)]">~/inbox</span>
           <span>›</span>
-          <span className="text-[var(--cyan)]">{SOURCE_LABEL[job.source]}</span>
+          <span className="text-[var(--cyan)]">{SOURCE_LABEL[job.source] ?? job.source}</span>
           <span>›</span>
           <span>{job.company.toLowerCase().replace(/\s+/g, "-")}</span>
         </div>
@@ -92,7 +96,7 @@ export function JobDetailPanel({
           <MetaChip label="loc" value={job.location} />
           <MetaChip
             label="mode"
-            value={job.workMode}
+            value={job.workMode ?? "unknown"}
             tone={
               job.workMode === "remote"
                 ? "acc"
@@ -101,9 +105,9 @@ export function JobDetailPanel({
                   : undefined
             }
           />
-          <MetaChip label="tier" value={job.tier} />
+          <MetaChip label="tier" value={job.tier ?? "unknown"} />
           {job.salary && <MetaChip label="comp" value={job.salary} tone="acc" />}
-          <MetaChip label="src" value={SOURCE_LABEL[job.source]} />
+          <MetaChip label="src" value={SOURCE_LABEL[job.source] ?? job.source} />
           <MetaChip
             label="posted"
             value={
@@ -146,19 +150,19 @@ export function JobDetailPanel({
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="font-mono text-[10px] text-[var(--text-mute)]">
                         ats:{" "}
-                        <span className="text-[var(--text-dim)]">{rm.atsScore}%</span>
+                        <span className="text-[var(--text-dim)]">{rm.atsScore === null ? "—" : `${rm.atsScore}%`}</span>
                       </span>
                       <span
                         className={cn(
                           "font-mono text-[12px] font-medium",
-                          rm.score >= 70
+                          (rm.score ?? 0) >= 70
                             ? "text-[var(--acc)]"
-                            : rm.score >= 40
+                            : (rm.score ?? 0) >= 40
                               ? "text-[var(--amber)]"
                               : "text-[var(--text-dim)]",
                         )}
                       >
-                        {rm.score}%
+                        {rm.score === null ? "—" : `${rm.score}%`}
                       </span>
                     </div>
                   </div>
@@ -206,8 +210,12 @@ export function JobDetailPanel({
         {isApplied && (
           <div className="mb-4 flex items-center gap-2 rounded-[4px] border border-[rgba(74,222,128,.3)] bg-[rgba(74,222,128,.06)] px-3 py-2.5 font-mono text-[12px] text-[var(--acc)]">
             <CheckCheck className="h-4 w-4" strokeWidth={1.8} />
-            applied ·{" "}
-            <TimeAgo iso={state?.appliedAt ?? new Date().toISOString()} /> ago
+            {stage?.toLowerCase()}
+            {state?.appliedAt && (
+              <>
+                {" "}· applied <TimeAgo iso={state.appliedAt} /> ago
+              </>
+            )}
           </div>
         )}
       </div>
@@ -215,16 +223,14 @@ export function JobDetailPanel({
       {/* sticky action bar */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-1)]/80 px-6 py-3 backdrop-blur">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {state?.hidden ? (
               <ActionBtn
                 tone="default"
                 icon={RotateCcw}
-                kbd="U"
-                label="un-hide"
-                onClick={() => {
-                  unrejectJob(job.id);
-                  toast.success(`unhid → ${job.company}`);
+                label="bring back"
+                onClick={async () => {
+                  if (await unrejectJob(job.id)) toast.success(`Back in inbox → ${job.company}`);
                 }}
               />
             ) : isApplied ? (
@@ -237,7 +243,6 @@ export function JobDetailPanel({
                 <ActionBtn
                   tone="default"
                   icon={ExternalLink}
-                  kbd="O"
                   label="open ats"
                   onClick={() => openJob(job.id)}
                 />
@@ -246,24 +251,16 @@ export function JobDetailPanel({
                   icon={CheckSquare}
                   kbd="A"
                   label="mark applied"
-                  onClick={() => {
-                    if (onMarkApplied) {
-                      onMarkApplied(job);
-                    } else {
-                      markApplied(job.id);
-                      toast.success(`applied → ${job.company}`);
-                    }
-                  }}
+                  onClick={() => onMarkApplied(job)}
                 />
                 <ActionBtn
                   tone={isSaved ? "amber" : "default"}
                   icon={Bookmark}
                   kbd="S"
                   label={isSaved ? "saved" : "save"}
-                  onClick={() => {
-                    if (!isSaved) {
-                      saveJob(job.id);
-                      toast.success(`saved → ${job.company}`);
+                  onClick={async () => {
+                    if (!isSaved && (await saveJob(job.id))) {
+                      toast.success(`Saved → ${job.company}`);
                     }
                   }}
                 />
@@ -271,12 +268,31 @@ export function JobDetailPanel({
                   tone="red"
                   icon={EyeOff}
                   kbd="R"
-                  label="reject"
-                  onClick={() => {
-                    rejectJob(job.id);
-                    toast(`hidden → ${job.company}`);
-                  }}
+                  label="skip"
+                  onClick={() => void rejectJob(job.id)}
                 />
+                {state?.snoozedUntil ? (
+                  <button
+                    onClick={() => void snoozeJob(job.id, null)}
+                    title={`Snoozed until ${formatWhen(state.snoozedUntil)}`}
+                    className="rounded-[3px] border border-[var(--amber)]/40 px-3 py-1.5 font-mono text-[12px] text-[var(--amber)]"
+                  >
+                    end snooze
+                  </button>
+                ) : (
+                  <SnoozeMenu
+                    onPick={async (until) => {
+                      if (await snoozeJob(job.id, until)) {
+                        toast.success(`Snoozed until ${formatWhen(until)}`);
+                      }
+                    }}
+                  >
+                    <button className="flex items-center gap-2 rounded-[3px] border border-[var(--border-bright)] bg-[var(--bg-1)] px-3 py-1.5 font-mono text-[12px] text-[var(--text-dim)] transition-colors hover:text-[var(--text)]">
+                      <Clock className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      snooze
+                    </button>
+                  </SnoozeMenu>
+                )}
               </>
             )}
           </div>
@@ -336,7 +352,7 @@ function ActionBtn({
 }: {
   tone: "acc" | "amber" | "red" | "default";
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-  kbd: string;
+  kbd?: string;
   label: string;
   onClick: () => void;
 }) {
@@ -359,9 +375,11 @@ function ActionBtn({
     >
       <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
       {label}
-      <kbd className="ml-0.5 rounded-[2px] border border-[var(--border)] px-1 py-px text-[10px] text-[var(--text-mute)] group-hover:text-[var(--text-dim)]">
-        {kbd}
-      </kbd>
+      {kbd && (
+        <kbd className="ml-0.5 rounded-[2px] border border-[var(--border)] px-1 py-px text-[10px] text-[var(--text-mute)] group-hover:text-[var(--text-dim)]">
+          {kbd}
+        </kbd>
+      )}
     </button>
   );
 }

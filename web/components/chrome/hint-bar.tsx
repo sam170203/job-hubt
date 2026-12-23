@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { useJobs } from "@/lib/jobs-context";
 
 interface Hint {
   keys: string[];
@@ -13,7 +14,7 @@ function hintsFor(path: string): Hint[] {
       { keys: ["J", "K"], label: "navigate" },
       { keys: ["A"], label: "apply" },
       { keys: ["S"], label: "save" },
-      { keys: ["R"], label: "reject" },
+      { keys: ["R"], label: "skip" },
       { keys: ["/"], label: "search" },
       { keys: ["⌘", "K"], label: "command" },
     ];
@@ -37,6 +38,7 @@ function hintsFor(path: string): Hint[] {
 export function HintBar() {
   const path = usePathname();
   const hints = hintsFor(path);
+  const { apiStatus } = useJobs();
 
   return (
     <div className="sticky bottom-0 z-30 border-t border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur">
@@ -55,11 +57,12 @@ export function HintBar() {
         </div>
         <div className="hidden items-center gap-3 sm:flex">
           <span>
-            <span className="text-[var(--text-dim)]">v</span>0.1.0
+            <span className="text-[var(--text-dim)]">v</span>1.0.0
           </span>
           <span className="text-[var(--text-mute)]">·</span>
           <span>
-            <span className="text-[var(--acc)]">●</span> connected
+            <span className={apiStatus === "offline" ? "text-[var(--red)]" : "text-[var(--acc)]"}>●</span>{" "}
+            {apiStatus === "ok" ? "connected" : apiStatus === "offline" ? "offline" : "loading"}
           </span>
         </div>
       </div>

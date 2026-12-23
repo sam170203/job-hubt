@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import type { Resume } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { BASE_URL } from "@/lib/api-client";
+import { BASE_URL } from "@/lib/http";
 
 const ROLE_PROFILES = ["Backend", "ML", "GenAI", "Fullstack", "Data", "Other"];
 

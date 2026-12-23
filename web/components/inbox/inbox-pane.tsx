@@ -7,7 +7,8 @@ import { JobRow } from "./job-row";
 import { JobDetailPanel } from "./job-detail";
 import { ResumeSelectDialog } from "@/components/resumes/resume-select-dialog";
 import { useResumes } from "@/lib/hooks/use-resumes";
-import type { Job, WorkMode } from "@/lib/types";
+import type { Job, Resume, WorkMode } from "@/lib/types";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { getBestMatch } from "@/lib/resume-scoring";
 
@@ -19,7 +20,8 @@ const MODE_FILTERS: Array<{ label: string; value: WorkMode | "all" }> = [
 ];
 
 export function InboxPane() {
-  const jobs = useInboxJobs();
+  const [showHidden, setShowHidden] = useState(false);
+  const jobs = useInboxJobs(showHidden);
   const { states, markApplied, saveJob, rejectJob } = useJobs();
   const { resumes } = useResumes();
   const [focusIdx, setFocusIdx] = useState(0);
@@ -30,6 +32,12 @@ export function InboxPane() {
   const searchRef = useRef<HTMLInputElement>(null);
 
   const openApplyDialog = (job: Job) => setPendingApplyJob(job);
+
+  const apply = async (resume?: Resume) => {
+    const job = pendingApplyJob;
+    setPendingApplyJob(null);
+    if (job && (await markApplied(job.id, resume))) toast.success(`Applied → ${job.company}`);
+  };
 
   // filter
   const filtered = jobs.filter((j) => {
@@ -50,6 +58,7 @@ export function InboxPane() {
   // global keyboard handler
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (pendingApplyJob) return; // the dialog has its own keys
       const t = e.target as HTMLElement | null;
       const inInput =
         t &&
@@ -88,7 +97,7 @@ export function InboxPane() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filtered, clampedFocus, saveJob, rejectJob]);
+  }, [filtered, clampedFocus, saveJob, rejectJob, pendingApplyJob]);
 
   // keep focused row in view
   useEffect(() => {
@@ -157,6 +166,18 @@ export function InboxPane() {
               {label}
             </button>
           ))}
+          <button
+            onClick={() => setShowHidden((v) => !v)}
+            aria-pressed={showHidden}
+            className={cn(
+              "ml-auto rounded-[3px] border px-2 py-0.5 font-mono text-[9.5px] transition-colors",
+              showHidden
+                ? "border-[var(--amber)]/60 bg-[rgba(245,217,124,.08)] text-[var(--amber)]"
+                : "border-[var(--border-bright)] text-[var(--text-mute)] hover:text-[var(--text-dim)]",
+            )}
+          >
+            skipped
+          </button>
         </div>
 
         {/* row list */}
@@ -184,7 +205,7 @@ export function InboxPane() {
 
         {/* left footer */}
         <div className="shrink-0 border-t border-[var(--border)] px-3 py-1.5 font-mono text-[9.5px] text-[var(--text-mute)]">
-          sorted by match_score desc ·{" "}
+          newest first ·{" "}
           <span className="text-[var(--text-dim)]">J/K</span> navigate ·{" "}
           <span className="text-[var(--text-dim)]">/</span> search
         </div>
@@ -202,8 +223,8 @@ export function InboxPane() {
         ) : (
           <div className="flex h-full items-center justify-center font-mono text-[12px] text-[var(--text-mute)]">
             <div className="text-center">
-              <div className="mb-1 text-[var(--text-dim)]">inbox empty</div>
-              <div className="text-[10.5px]">saved or applied to all visible jobs</div>
+              <div className="mb-1 text-[var(--text-dim)]">no jobs to show</div>
+              <div className="text-[10.5px]">run <span className="text-[var(--acc)]">jobos scrape</span> to find jobs</div>
             </div>
           </div>
         )}
@@ -214,14 +235,8 @@ export function InboxPane() {
         open={pendingApplyJob !== null}
         job={pendingApplyJob}
         resumes={resumes}
-        onConfirm={(resumeId) => {
-          if (pendingApplyJob) markApplied(pendingApplyJob.id, resumeId);
-          setPendingApplyJob(null);
-        }}
-        onSkip={() => {
-          if (pendingApplyJob) markApplied(pendingApplyJob.id);
-          setPendingApplyJob(null);
-        }}
+        onConfirm={(resumeId) => void apply(resumes.find((r) => r.id === resumeId))}
+        onSkip={() => void apply()}
         onClose={() => setPendingApplyJob(null)}
       />
     </div>

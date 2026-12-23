@@ -491,3 +491,21 @@ def test_legacy_feedback_fields_are_saved(api, make_job):
     with session_scope() as s:
         row = s.get(Application, 1)
         assert (row.stage, row.position) == ("Interview", 3)
+
+
+def test_tracked_filter_finds_jobs_older_than_the_page(api, make_job):
+    old, _new = make_job(company="Old"), make_job(company="New")
+    track(api, old, stage="Applied", appliedAt=ago(days=1))
+    assert [j["company"] for j in api.get("/api/jobs?tracked=true").json()] == ["Old"]
+
+
+def test_activity_is_real_history(api, make_job):
+    assert api.get("/api/activity").json() == []
+    job = make_job()
+    track(api, job, stage="Interested", savedAt=ago(days=1))
+    track(api, job, stage="Interested", savedAt=ago(days=1), hidden=True)
+    rows = api.get("/api/activity").json()
+    assert [(r["kind"], r["fromStage"], r["toStage"]) for r in rows] == [
+        ("skipped", None, None),
+        ("stage", None, "Interested"),
+    ]

@@ -7,14 +7,14 @@ import { PipelineBar } from "@/components/home/pipeline-bar";
 import { ActivityFeed } from "@/components/home/activity-feed";
 import { InboxPreview } from "@/components/home/inbox-preview";
 import { SyncWidget } from "@/components/home/sync-widget";
-import { useStats } from "@/lib/jobs-context";
+import { countByDay, useJobs, useStats } from "@/lib/jobs-context";
 import Link from "next/link";
 import { Inbox, Kanban } from "lucide-react";
 
 export default function HomePage() {
   const stats = useStats();
-  const matchPct = Math.round(stats.matchAvg * 100);
-  const interviewPct = Math.round(stats.interviewRate * 100);
+  const { jobs, states } = useJobs();
+  const percent = (v: number | null) => (v === null ? "—" : Math.round(v * 100));
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 py-5">
@@ -26,31 +26,29 @@ export default function HomePage() {
           label="inbox / new"
           value={stats.newJobs}
           tone="cyan"
-          spark={[4, 6, 8, 5, 7, 11, 12, 9, 14, stats.newJobs]}
-          delta={`▲ unhandled · src:5 scrapers`}
+          spark={countByDay(jobs.map((j) => j.discoveredAt))}
+          delta="found per day · last 10 days"
         />
         <StatCard
           label="applied / today"
           value={stats.appliedToday}
           tone="acc"
-          spark={[0, 1, 1, 2, 1, 3, 2, 4, 2, stats.appliedToday + 1]}
-          delta={`■ tracker · ${stats.totalApplications} active`}
+          spark={countByDay(Object.values(states).map((s) => s.appliedAt))}
+          delta={`${stats.activeApplications} active · last 10 days`}
         />
         <StatCard
           label="match avg"
-          value={matchPct}
-          unit="%"
+          value={percent(stats.matchAvg)}
+          unit={stats.matchAvg === null ? undefined : "%"}
           tone="acc"
-          spark={[62, 65, 71, 74, 68, 77, 80, 82, 81, matchPct]}
-          delta={`▲ resume × jd cosine fit`}
+          delta={`from ${stats.scoredJobs} scored jobs`}
         />
         <StatCard
           label="interview rate"
-          value={interviewPct}
-          unit="%"
+          value={percent(stats.interviewRate)}
+          unit={stats.interviewRate === null ? undefined : "%"}
           tone="amber"
-          spark={[0, 5, 5, 10, 12, 18, 22, 30, 28, interviewPct]}
-          delta={`interviews ÷ applications · 7d`}
+          delta="interviews ÷ applications · all time"
         />
       </section>
 
@@ -86,7 +84,7 @@ export default function HomePage() {
         </WidgetCard>
       </section>
 
-      {/* row: inbox preview + ai insights placeholder */}
+      {/* row: inbox preview + data sync */}
       <section className="mb-4 grid gap-3 lg:grid-cols-3">
         <WidgetCard
           title="inbox preview"
@@ -105,7 +103,7 @@ export default function HomePage() {
           <InboxPreview />
         </WidgetCard>
 
-        <WidgetCard title="data sync" hint="// greenhouse · lever">
+        <WidgetCard title="data sync" hint="// job sources">
           <SyncWidget />
         </WidgetCard>
       </section>
@@ -116,7 +114,7 @@ export default function HomePage() {
           ────────────────────────────────────────────────────────────────────────────────
         </div>
         <div className="mt-2 flex items-center justify-between">
-          <span>jobos · phase 1 mvp · localStorage · 25 seeded jobs</span>
+          <span>jobos · v1.0.0</span>
           <span>
             <span className="text-[var(--acc)]">●</span> built for hunting ·{" "}
             <span className="text-[var(--text-dim)]">⌘ K</span> for everything

@@ -66,7 +66,7 @@ export function StatusBar() {
           <span>
             <span className="text-[var(--text-mute)]">match-avg:</span>{" "}
             <span className="text-[var(--acc)]">
-              {(stats.matchAvg * 100).toFixed(0)}%
+              {stats.matchAvg === null ? "—" : `${(stats.matchAvg * 100).toFixed(0)}%`}
             </span>
           </span>
         </div>
@@ -77,7 +77,7 @@ export function StatusBar() {
         <div className="flex items-center gap-3">
           <span>
             <span className="text-[var(--text-mute)]">host:</span>{" "}
-            <span className="text-[var(--text)]">localhost</span>
+            <span className="text-[var(--text)]">{window.location.hostname}</span>
           </span>
           <span className="text-[var(--text-mute)]">│</span>
           <span suppressHydrationWarning className="tabular-nums text-[var(--text)]">

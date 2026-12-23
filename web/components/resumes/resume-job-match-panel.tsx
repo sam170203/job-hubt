@@ -214,12 +214,12 @@ export function ResumeJobMatchPanel({ resume, jobs, resumes, onBack, onDelete }:
                 <MatchCard
                   label="overall match"
                   value={match.score}
-                  format="pct"
+                  suffix="%"
                 />
                 <MatchCard
                   label="ATS score"
                   value={match.atsScore}
-                  format="raw"
+                  suffix="/100"
                 />
               </div>
 
@@ -287,11 +287,11 @@ export function ResumeJobMatchPanel({ resume, jobs, resumes, onBack, onDelete }:
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               "font-mono text-[10px] tabular-nums",
-                              m.score >= 0.65 ? "text-[var(--acc)]" : m.score >= 0.5 ? "text-[var(--amber)]" : "text-[var(--red)]",
+                              (m.score ?? 0) >= 65 ? "text-[var(--acc)]" : (m.score ?? 0) >= 50 ? "text-[var(--amber)]" : "text-[var(--red)]",
                             )}>
-                              {Math.round(m.score * 100)}%
+                              {m.score === null ? "—" : `${m.score}%`}
                             </span>
-                            {m.score > match.score && (
+                            {(m.score ?? 0) > (match.score ?? 0) && (
                               <span className="font-mono text-[9px] text-[var(--amber)]">better</span>
                             )}
                           </div>
@@ -358,27 +358,25 @@ function StatBox({
 function MatchCard({
   label,
   value,
-  format,
+  suffix,
 }: {
   label: string;
-  value: number;
-  format: "pct" | "raw";
+  value: number | null;
+  suffix: string;
 }) {
-  const display = format === "pct" ? Math.round(value * 100) : Math.round(value);
-  const tone = format === "pct"
-    ? value >= 0.65 ? "high" : value >= 0.5 ? "mid" : "low"
-    : value >= 70 ? "high" : value >= 50 ? "mid" : "low";
+  const tone = value === null ? "none" : value >= 70 ? "high" : value >= 50 ? "mid" : "low";
 
   const colors = {
     high: "border-[var(--acc)]/40 bg-[var(--acc)]/5 text-[var(--acc)]",
     mid: "border-[var(--amber)]/40 bg-[var(--amber)]/5 text-[var(--amber)]",
     low: "border-[var(--red)]/40 bg-[var(--red)]/5 text-[var(--red)]",
+    none: "border-[var(--border)] text-[var(--text-mute)]",
   }[tone];
 
   return (
     <div className={cn("rounded-[4px] border px-4 py-3", colors)}>
       <div className="font-mono text-[9px] uppercase tracking-[0.1em] opacity-70">{label}</div>
-      <div className="mt-1 font-mono text-[22px] font-medium tabular-nums">{display}<span className="text-[12px] opacity-60">{format === "pct" ? "%" : "/100"}</span></div>
+      <div className="mt-1 font-mono text-[22px] font-medium tabular-nums">{value ?? "—"}{value !== null && <span className="text-[12px] opacity-60">{suffix}</span>}</div>
     </div>
   );
 }

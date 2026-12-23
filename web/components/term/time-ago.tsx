@@ -6,7 +6,7 @@ export function timeAgo(iso: string, ref: Date = new Date()): string {
   const dt = new Date(iso).getTime();
   const diff = Math.max(0, ref.getTime() - dt);
   const m = Math.floor(diff / 60_000);
-  if (m < 1) return "just now";
+  if (m < 1) return "<1m";
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h`;

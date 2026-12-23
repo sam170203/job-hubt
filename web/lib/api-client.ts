@@ -1,33 +1,18 @@
-import type { Job, JobState, Recommendation, Resume, TodayQueueItem, TrackedSkill } from "./types";
-
-export const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const TIMEOUT_MS = 5_000;
-
-// ── Helpers ───────────────────────────────────────────────────────────────
-
-/**
- * Extracts the numeric DB id from a "db:123" formatted string.
- * Returns null for seed-style ids like "openai-001".
- */
-export function parseDbId(jobId: string): number | null {
-  if (!jobId.startsWith("db:")) return null;
-  const n = parseInt(jobId.slice(3), 10);
-  return isNaN(n) ? null : n;
-}
-
-async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} ${res.statusText} — ${url}`);
-    }
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+import { request } from "./http";
+import {
+  EMPTY_OUTCOME,
+  type ActivityEvent,
+  type Draft,
+  type DraftKind,
+  type Job,
+  type JobState,
+  type Recommendation,
+  type Reminder,
+  type Resume,
+  type TodayQueueItem,
+  type TrackedSkill,
+  type WeeklyReview,
+} from "./types";
 
 // ── Raw API shapes ────────────────────────────────────────────────────────
 
@@ -36,11 +21,11 @@ interface ApiJob {
   company: string;
   title: string;
   location: string;
-  country: string;
+  country: string | null;
   salary: string | null;
-  workMode: string;
-  tier: string;
-  matchScore: number;
+  workMode: string | null;
+  tier: string | null;
+  matchScore: number | null;
   skills: string[];
   postedAt: string;
   source: string;
@@ -52,7 +37,7 @@ interface ApiJob {
 
 interface ApiApplicationState {
   jobId: string;
-  stage: string;
+  stage: string | null;
   savedAt: string | null;
   appliedAt: string | null;
   resumeVersion: string | null;
@@ -60,6 +45,7 @@ interface ApiApplicationState {
   hidden: boolean;
   position: number;
   outcomeData?: string | null;
+  snoozedUntil: string | null;
 }
 
 interface ApiRecommendation {
@@ -77,6 +63,16 @@ interface ApiTodayQueueItem {
   job: ApiJob;
   recommendation: ApiRecommendation;
   state: ApiApplicationState | null;
+}
+
+function parseOutcome(raw: string | null | undefined): JobState["outcome"] {
+  if (!raw) return null;
+  try {
+    // Older records lack newer fields.
+    return { ...EMPTY_OUTCOME, ...JSON.parse(raw) };
+  } catch {
+    return null;
+  }
 }
 
 // ── Mappers (map API JSON once at the boundary) ──────────────────────────
@@ -111,88 +107,70 @@ function mapApiState(s: ApiApplicationState): JobState {
     position: s.position,
     resumeVersion: s.resumeVersion,
     resumeId: s.resumeId ?? null,
-    outcome: s.outcomeData ? JSON.parse(s.outcomeData) : null,
+    outcome: parseOutcome(s.outcomeData),
+    snoozedUntil: s.snoozedUntil,
   };
 }
 
 // ── API functions ─────────────────────────────────────────────────────────
 
-export async function fetchJobs(params?: { limit?: number; q?: string }): Promise<Job[]> {
-  const url = new URL(`${BASE_URL}/api/jobs`);
-  if (params?.limit != null) url.searchParams.set("limit", String(params.limit));
-  if (params?.q) url.searchParams.set("q", params.q);
-
-  const res = await fetchWithTimeout(url.toString());
-  const data: ApiJob[] = await res.json();
-
-  return data.map(mapApiJob);
+export async function fetchJobs(): Promise<Job[]> {
+  // The newest jobs, plus every job acted on, however old.
+  const [recent, tracked] = await Promise.all([
+    request<ApiJob[]>("/api/jobs?limit=500"),
+    request<ApiJob[]>("/api/jobs?limit=1000&tracked=true"),
+  ]);
+  const byId = new Map([...recent, ...tracked].map((j) => [j.id, j]));
+  return [...byId.values()].map(mapApiJob);
 }
 
 export async function fetchApplicationStates(): Promise<Record<string, JobState>> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/applications`);
-  const data: ApiApplicationState[] = await res.json();
-
-  const dict: Record<string, JobState> = {};
-  for (const s of data) {
-    dict[s.jobId] = mapApiState(s);
-  }
-  return dict;
+  const data = await request<ApiApplicationState[]>("/api/applications");
+  return Object.fromEntries(data.map((s) => [s.jobId, mapApiState(s)]));
 }
 
-export async function upsertApplicationState(jobId: string, state: JobState): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/applications`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jobId,
-      stage: state.stage ?? "Interested",
-      savedAt: state.savedAt,
-      appliedAt: state.appliedAt,
-      resumeVersion: state.resumeVersion,
-      resumeId: state.resumeId ?? null,
-      hidden: state.hidden,
-      position: state.position,
-      outcomeData: state.outcome ? JSON.stringify(state.outcome) : null,
+export async function upsertApplicationState(jobId: string, state: JobState): Promise<JobState> {
+  return mapApiState(
+    await request<ApiApplicationState>("/api/applications", {
+      method: "POST",
+      json: {
+        jobId,
+        stage: state.stage,
+        savedAt: state.savedAt,
+        appliedAt: state.appliedAt,
+        resumeVersion: state.resumeVersion,
+        resumeId: state.resumeId,
+        hidden: state.hidden,
+        position: state.position,
+        outcomeData: state.outcome ? JSON.stringify(state.outcome) : null,
+      },
     }),
-  });
+  );
 }
 
-export async function patchApplicationState(
-  jobId: string,
-  patch: Partial<JobState>,
-): Promise<void> {
-  const numericId = parseDbId(jobId);
-  if (numericId === null) return; // seed job — skip
-  const pathJobId = `db:${numericId}`;
-
-  const body: Record<string, unknown> = {};
-  if (patch.stage !== undefined) body.stage = patch.stage;
-  if (patch.savedAt !== undefined) body.savedAt = patch.savedAt;
-  if (patch.appliedAt !== undefined) body.appliedAt = patch.appliedAt;
-  if (patch.resumeVersion !== undefined) body.resumeVersion = patch.resumeVersion;
-  if (patch.hidden !== undefined) body.hidden = patch.hidden;
-  if (patch.position !== undefined) body.position = patch.position;
-  if (patch.outcome !== undefined) body.outcomeData = patch.outcome ? JSON.stringify(patch.outcome) : null;
-
-  await fetchWithTimeout(`${BASE_URL}/api/applications/${encodeURIComponent(pathJobId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export async function snoozeJob(jobId: string, until: string | null): Promise<JobState> {
+  return mapApiState(
+    await request<ApiApplicationState>(`/api/applications/${encodeURIComponent(jobId)}/snooze`, {
+      method: "POST",
+      json: { until },
+    }),
+  );
 }
 
-export async function fetchSyncStatus(): Promise<{
+export function fetchActivity(): Promise<ActivityEvent[]> {
+  return request("/api/activity?limit=20");
+}
+
+export function fetchSyncStatus(): Promise<{
   lastSync: string | null;
   jobCount: number;
   newToday: number;
 }> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/sync/status`);
-  return res.json();
+  return request("/api/sync/status");
 }
 
 export async function fetchTodayQueue(limit = 15): Promise<TodayQueueItem[]> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/today/queue?limit=${limit}`);
-  const data: ApiTodayQueueItem[] = await res.json();
+  const data = await request<ApiTodayQueueItem[]>(`/api/today/queue?limit=${limit}`);
 
   return data.map((item) => ({
     job: mapApiJob(item.job),
@@ -210,103 +188,74 @@ export async function fetchTodayQueue(limit = 15): Promise<TodayQueueItem[]> {
   }));
 }
 
-// ── Feedback API ─────────────────────────────────────────────────────────
+// ── Reminders ─────────────────────────────────────────────────────────────
 
-export async function setOutcome(
-  applicationId: number,
-  body: { stage: string; savedAt?: string | null; appliedAt?: string | null; position?: number },
-): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/applications/${applicationId}/outcome`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export function fetchDueReminders(): Promise<Reminder[]> {
+  return request("/api/reminders");
 }
 
-export async function recordRejection(
-  applicationId: number,
-  body: {
-    stage: string;
-    reasonCategory?: string | null;
-    reasonRaw?: string | null;
-    feedbackText?: string | null;
-    ghosted?: boolean;
-  },
-): Promise<{ id: number }> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/applications/${applicationId}/rejection`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
+export function createReminder(jobId: string, dueAt: string, note: string): Promise<Reminder> {
+  return request("/api/reminders", { method: "POST", json: { jobId, dueAt, note } });
 }
 
-export async function addInterviewRound(
-  applicationId: number,
-  body: {
-    roundNumber: number;
-    roundType?: string | null;
-    scheduledAt?: string | null;
-    durationMinutes?: number | null;
-    interviewers?: string | null;
-    topicsCovered?: string | null;
-    prepTimeMinutes?: number | null;
-    selfRating?: number | null;
-    outcome?: string | null;
-    notes?: string | null;
-  },
-): Promise<{ id: number }> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/applications/${applicationId}/interview-rounds`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
+export function actOnReminder(
+  id: number,
+  action: "done" | "dismiss" | "snooze",
+  until?: string,
+): Promise<Reminder> {
+  return request(`/api/reminders/${id}/action`, { method: "POST", json: { action, until } });
 }
 
-export async function patchInterviewRound(
-  roundId: number,
-  body: { outcome?: string | null; selfRating?: number | null; notes?: string | null },
-): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/interview-rounds/${roundId}/outcome`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+// ── Email drafts ──────────────────────────────────────────────────────────
+
+export function fetchGmailStatus(): Promise<{ canSend: boolean; reason: string | null }> {
+  return request("/api/gmail/status");
 }
 
-export async function recordOffer(
-  applicationId: number,
-  body: {
-    salaryBase?: number | null;
-    salaryBonus?: number | null;
-    equityValue?: number | null;
-    equityType?: string | null;
-    signingBonus?: number | null;
-    benefitsNotes?: string | null;
-    deadline?: string | null;
-    decision?: string | null;
-    decisionReason?: string | null;
-    counterAttempted?: boolean;
-    counterResult?: string | null;
-  },
-): Promise<{ id: number }> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/applications/${applicationId}/offer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+export function fetchDrafts(): Promise<Draft[]> {
+  return request("/api/drafts");
+}
+
+export function openDraft(jobId: string, kind: DraftKind): Promise<Draft> {
+  return request("/api/drafts", { method: "POST", json: { jobId, kind } });
+}
+
+export function editDraft(
+  id: number,
+  patch: { recipient: string; subject: string; body: string },
+): Promise<Draft> {
+  return request(`/api/drafts/${id}`, { method: "PATCH", json: patch });
+}
+
+export function deleteDraft(id: number): Promise<void> {
+  return request(`/api/drafts/${id}`, { method: "DELETE" });
+}
+
+export function sendDraft(id: number): Promise<Draft> {
+  return request(`/api/drafts/${id}/send`, { method: "POST", timeoutMs: 60_000 });
+}
+
+export function resolveDraft(id: number, sent: boolean): Promise<Draft> {
+  return request(`/api/drafts/${id}/resolve`, { method: "POST", json: { sent } });
+}
+
+// ── Weekly review ─────────────────────────────────────────────────────────
+
+export function fetchWeeklyReview(weekOf?: string): Promise<WeeklyReview> {
+  const params = new URLSearchParams({
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   });
-  return res.json();
+  if (weekOf) params.set("weekOf", weekOf);
+  return request(`/api/review/weekly?${params}`);
 }
 
 // ── Resume API ────────────────────────────────────────────────────────────
 
-export async function fetchResumes(): Promise<Resume[]> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/resumes`);
-  return res.json();
+export function fetchResumes(): Promise<Resume[]> {
+  return request("/api/resumes");
 }
 
-export async function uploadResume(
+export function uploadResume(
   file: File,
   meta: { name: string; version: string; tags: string[]; roleProfile?: string },
 ): Promise<Resume> {
@@ -316,108 +265,34 @@ export async function uploadResume(
   form.append("version", meta.version);
   form.append("tags", meta.tags.join(","));
   if (meta.roleProfile) form.append("role_profile", meta.roleProfile);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const res = await fetch(`${BASE_URL}/api/resumes`, {
-      method: "POST",
-      body: form,
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      let detail = "";
-      try { const body = await res.json(); detail = body.detail ?? ""; } catch { /* ignore */ }
-      throw new Error(`HTTP ${res.status}${detail ? ` — ${detail}` : " — upload failed"}`);
-    }
-    return res.json();
-  } finally {
-    clearTimeout(timer);
-  }
+  return request("/api/resumes", { method: "POST", body: form, timeoutMs: 30_000 });
 }
 
-export async function patchResume(
+export function patchResume(
   resumeId: string,
   body: { name?: string; tags?: string[]; version?: string; roleProfile?: string },
 ): Promise<Resume> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/resumes/${resumeId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
+  return request(`/api/resumes/${resumeId}`, { method: "PATCH", json: body });
 }
 
-export async function deleteResume(resumeId: string): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/resumes/${resumeId}`, { method: "DELETE" });
+export function deleteResume(resumeId: string): Promise<void> {
+  return request(`/api/resumes/${resumeId}`, { method: "DELETE" });
 }
 
-export async function matchResumeToJob(
-  resumeId: string,
-  jobId: string,
-  opts?: { jdSkills?: Array<{ name: string; importance?: number }>; jdText?: string; jdRoleProfile?: string },
-): Promise<{
-  score: number;
-  matchedSkills: string[];
-  missingSkills: string[];
-  atsScore: number;
-  confidenceLabel: string;
-}> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/resumes/match`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      resumeId,
-      jobId,
-      jdSkills: opts?.jdSkills ?? [],
-      jdText: opts?.jdText ?? "",
-      jdRoleProfile: opts?.jdRoleProfile ?? null,
-    }),
-  });
-  return res.json();
+// ── Skill tracker API ─────────────────────────────────────────────────────
+
+export function fetchSkills(): Promise<TrackedSkill[]> {
+  return request("/api/skills");
 }
 
-// ── Skill tracker API ────────────────────────────────────────────────────
-
-export async function fetchSkills(): Promise<TrackedSkill[]> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/skills`);
-  return res.json();
+export function createSkill(skillName: string): Promise<TrackedSkill> {
+  return request("/api/skills", { method: "POST", json: { skillName } });
 }
 
-export async function createSkill(skillName: string): Promise<TrackedSkill> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/skills`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ skillName }),
-  });
-  return res.json();
+export function updateSkillStars(skillId: number, stars: number): Promise<TrackedSkill> {
+  return request(`/api/skills/${skillId}`, { method: "PATCH", json: { stars } });
 }
 
-export async function updateSkillStars(
-  skillId: number,
-  stars: number,
-): Promise<TrackedSkill> {
-  const res = await fetchWithTimeout(`${BASE_URL}/api/skills/${skillId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ stars }),
-  });
-  return res.json();
-}
-
-export async function deleteSkill(skillId: number): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/skills/${skillId}`, {
-    method: "DELETE",
-  });
-}
-
-export async function patchOfferDecision(
-  offerId: number,
-  body: { decision?: string | null; decisionReason?: string | null; counterAttempted?: boolean; counterResult?: string | null },
-): Promise<void> {
-  await fetchWithTimeout(`${BASE_URL}/api/offers/${offerId}/decision`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export function deleteSkill(skillId: number): Promise<void> {
+  return request(`/api/skills/${skillId}`, { method: "DELETE" });
 }

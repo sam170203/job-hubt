@@ -9,7 +9,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { SEED_JOBS, SEED_ACTIVITY } from "./seed";
+import { toast } from "sonner";
+import {
+  fetchActivity,
+  fetchApplicationStates,
+  fetchJobs,
+  fetchSyncStatus,
+  snoozeJob as snoozeJobRequest,
+  upsertApplicationState,
+} from "./api-client";
+import { errorMessage } from "./http";
 import {
   type ActivityEvent,
   type Job,
@@ -18,474 +27,291 @@ import {
   type Stage,
   STAGES,
 } from "./types";
-import {
-  fetchJobs,
-  fetchApplicationStates,
-  fetchSyncStatus,
-  upsertApplicationState,
-  parseDbId,
-} from "./api-client";
 
-// ── Storage keys ──────────────────────────────────────────────────────────
-
-const STATE_KEY = "jobos:state:v1";
-const SYNC_KEY  = "jobos:sync:v1";
-
-// ── Persisted shapes ──────────────────────────────────────────────────────
-
-interface PersistedState {
-  states: Record<string, JobState>;
-  activity: ActivityEvent[];
-}
+const LAST_VISIT_KEY = "jobos:last-visit:v2";
 
 export interface SyncMeta {
   syncedAt: string | null;
   jobCount: number;
   newToday: number;
   newSinceVisit: number;
-  lastVisitAt: string | null;
 }
 
 export type SyncStatus = "idle" | "syncing" | "done" | "error";
 export type ApiStatus = "loading" | "ok" | "offline";
 
-// ── Context value ─────────────────────────────────────────────────────────
+/** Resolves to true once the server has stored the change. */
+type Saved = Promise<boolean>;
 
 interface JobsContextValue {
   jobs: Job[];
   states: Record<string, JobState>;
   activity: ActivityEvent[];
-  // sync
   syncStatus: SyncStatus;
   syncMeta: SyncMeta;
   triggerSync: () => void;
-  // api
   apiStatus: ApiStatus;
-  // mutations
-  saveJob: (jobId: string) => void;
+  /** Goes up after every stored change; lists that depend on history reload on it. */
+  revision: number;
+  noteChange: () => void;
+  saveJob: (jobId: string) => Saved;
   openJob: (jobId: string) => void;
-  markApplied: (jobId: string, resumeId?: string) => void;
-  rejectJob: (jobId: string) => void;
-  unrejectJob: (jobId: string) => void;
-  toggleApplied: (jobId: string) => void;
-  updateOutcome: (jobId: string, data: OutcomeData) => void;
-  moveCardToStage: (jobId: string, stage: Stage, position?: number) => void;
-  reorderInStage: (jobIds: string[], stage: Stage) => void;
-  reseed: () => void;
+  markApplied: (jobId: string, resume?: { id: string; version: string }) => Saved;
+  rejectJob: (jobId: string) => Saved;
+  unrejectJob: (jobId: string) => Saved;
+  snoozeJob: (jobId: string, until: string | null) => Saved;
+  updateOutcome: (jobId: string, data: OutcomeData) => Saved;
+  /** `index` is the zero-based place in the target column; omit for the end. */
+  moveCardToStage: (jobId: string, stage: Stage, index?: number) => Saved;
 }
 
 const JobsContext = createContext<JobsContextValue | null>(null);
 
-// ── Helpers ───────────────────────────────────────────────────────────────
+const BLANK_STATE: JobState = {
+  stage: null,
+  savedAt: null,
+  appliedAt: null,
+  hidden: false,
+  position: 1,
+  resumeVersion: null,
+  resumeId: null,
+  outcome: null,
+  snoozedUntil: null,
+};
 
-function blankState(): JobState {
-  return {
-    stage: null,
-    savedAt: null,
-    appliedAt: null,
-    hidden: false,
-    position: 1,
-    resumeVersion: null,
-    resumeId: null,
-    outcome: null,
-  };
+type States = Record<string, JobState>;
+
+function columnIds(states: States, stage: Stage): string[] {
+  return Object.keys(states)
+    .filter((id) => states[id].stage === stage)
+    .sort((a, b) => states[a].position - states[b].position);
 }
 
-function initialStates(): Record<string, JobState> {
-  const states: Record<string, JobState> = {};
-  for (const j of SEED_JOBS) states[j.id] = blankState();
+function endOf(states: States, stage: Stage): number {
+  return Math.max(0, ...columnIds(states, stage).map((id) => states[id].position)) + 1;
+}
 
-  const preseed: Array<[string, Stage, string, string | null]> = [
-    ["anthropic-002", "Applied",    "2026-06-10T00:14:00Z", "v2"],
-    ["stripe-003",    "Applied",    "2026-06-09T11:00:00Z", "v2"],
-    ["modal-014",     "Applied",    "2026-06-09T21:50:00Z", "v1"],
-    ["cursor-018",    "Interested", "2026-06-09T18:42:00Z", null],
-    ["warp-023",      "Interested", "2026-06-09T17:14:00Z", null],
-    ["openai-001",    "OA",         "2026-06-08T19:55:00Z", "v2"],
-    ["perplexity-015","OA",         "2026-06-07T12:00:00Z", "v1"],
-    ["vercel-004",    "Interview",  "2026-06-05T22:08:00Z", "v3"],
-    ["huggingface-016","Interview", "2026-06-07T14:00:00Z", "v2"],
-    ["linear-005",    "HR",         "2026-06-07T08:30:00Z", "v2"],
-    ["ramp-009",      "Offer",      "2026-06-06T16:00:00Z", "v2"],
-    ["atlassian-008", "Rejected",   "2026-06-04T10:00:00Z", "v1"],
-    ["loom-024",      "Rejected",   "2026-06-02T17:30:00Z", "v1"],
-  ];
-  let pos = 1;
-  for (const [id, stage, when, resumeVersion] of preseed) {
-    if (!states[id]) continue;
-    states[id] = {
-      stage,
-      savedAt: when,
-      appliedAt: stage === "Interested" ? null : when,
-      hidden: false,
-      position: pos++,
-      resumeVersion,
-      resumeId: null,
-      outcome: null,
-    };
+/** When the previous visit started. Reading it also records this visit. */
+function takeLastVisit(): string | null {
+  try {
+    const last = localStorage.getItem(LAST_VISIT_KEY);
+    localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString());
+    return last;
+  } catch {
+    return null; // storage blocked: the counter just stays at zero
   }
-  return states;
 }
 
-function initialActivity(): ActivityEvent[] {
-  return SEED_ACTIVITY.map((e) => ({
-    id: e.id,
-    ts: e.ts,
-    kind: e.kind as ActivityEvent["kind"],
-    jobId: e.jobId,
-    label: e.label,
-  }));
-}
-
-function defaultSyncMeta(): SyncMeta {
-  return {
+export function JobsProvider({ children }: { children: React.ReactNode }) {
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [states, setStates] = useState<States>({});
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
+  const [apiStatus, setApiStatus] = useState<ApiStatus>("loading");
+  const [syncMeta, setSyncMeta] = useState<SyncMeta>({
     syncedAt: null,
     jobCount: 0,
     newToday: 0,
     newSinceVisit: 0,
-    lastVisitAt: null,
-  };
-}
+  });
 
-// ── Provider ──────────────────────────────────────────────────────────────
+  // `current` is what the screen shows; `confirmed` is what the server stored.
+  const current = useRef<States>({});
+  const confirmed = useRef<States>({});
+  const queues = useRef(new Map<string, Promise<unknown>>());
+  const pending = useRef(new Map<string, number>());
+  const loading = useRef(false);
+  const lastVisit = useRef<string | null | undefined>(undefined);
 
-export function JobsProvider({ children }: { children: React.ReactNode }) {
-  const [states, setStates]           = useState<Record<string, JobState>>(initialStates);
-  const [activity, setActivity]       = useState<ActivityEvent[]>(initialActivity);
-  const [apiJobs, setApiJobs]         = useState<Job[] | null>(null);
-  const [syncStatus, setSyncStatus]   = useState<SyncStatus>("idle");
-  const [syncMeta, setSyncMeta]       = useState<SyncMeta>(defaultSyncMeta);
-  const [apiStatus, setApiStatus]     = useState<ApiStatus>("loading");
-  const hydrated = useRef(false);
-
-  // ── Hydrate from localStorage ──────────────────────────────────────────
-  useEffect(() => {
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
-      try {
-        const raw = localStorage.getItem(STATE_KEY);
-        if (raw) {
-          const parsed: PersistedState = JSON.parse(raw);
-          if (parsed?.states) setStates({ ...initialStates(), ...parsed.states });
-          if (parsed?.activity) setActivity(parsed.activity);
-        }
-      } catch { /* ignore */ }
-
-      try {
-        const raw = localStorage.getItem(SYNC_KEY);
-        if (raw) {
-          const meta: SyncMeta = JSON.parse(raw);
-          setSyncMeta({ ...meta, lastVisitAt: new Date().toISOString() });
-        }
-      } catch { /* ignore */ }
-
-      hydrated.current = true;
-    });
-    return () => {
-      cancelled = true;
-    };
+  const show = useCallback((jobId: string, state: JobState | undefined) => {
+    const next = { ...current.current };
+    if (state) next[jobId] = state;
+    else delete next[jobId];
+    current.current = next;
+    setStates(next);
   }, []);
 
-  // ── Persist job states + activity ──────────────────────────────────────
-  useEffect(() => {
-    if (!hydrated.current) return;
-    try {
-      localStorage.setItem(STATE_KEY, JSON.stringify({ states, activity }));
-    } catch { /* quota / private mode */ }
-  }, [states, activity]);
-
-  // ── Persist sync meta ──────────────────────────────────────────────────
-  useEffect(() => {
-    if (!hydrated.current) return;
-    try {
-      localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta));
-    } catch { /* quota */ }
-  }, [syncMeta]);
-
-  // ── Load from API ──────────────────────────────────────────────────────
-  const loadFromApi = useCallback(async () => {
-    if (syncStatus === "syncing") return;
+  const load = useCallback(async () => {
+    if (loading.current) return;
+    loading.current = true;
+    if (lastVisit.current === undefined) lastVisit.current = takeLastVisit();
     setSyncStatus("syncing");
     try {
-      const [jobs, apiStates, statusData] = await Promise.all([
-        fetchJobs({ limit: 500 }),
+      const [jobList, serverStates, status, events] = await Promise.all([
+        fetchJobs(),
         fetchApplicationStates(),
         fetchSyncStatus(),
+        fetchActivity(),
       ]);
-
-      setApiJobs(jobs);
-
-      // Merge API states: "db:" prefixed jobs get API state, seeds stay from localStorage
-      setStates((prev) => {
-        const next = { ...prev };
-        // Ensure every API job has at least a blank state
-        for (const j of jobs) {
-          if (!next[j.id]) next[j.id] = blankState();
-        }
-        // Override "db:" states with API data
-        for (const [jobId, s] of Object.entries(apiStates)) {
-          next[jobId] = s;
-        }
-        return next;
+      // Keep edits that are still on their way to the server.
+      const merged = { ...serverStates };
+      for (const id of pending.current.keys()) {
+        if (current.current[id]) merged[id] = current.current[id];
+      }
+      confirmed.current = serverStates;
+      current.current = merged;
+      setStates(merged);
+      setJobs(jobList);
+      setActivity(events);
+      const since = lastVisit.current;
+      setSyncMeta({
+        syncedAt: status.lastSync,
+        jobCount: status.jobCount,
+        newToday: status.newToday,
+        newSinceVisit: since
+          ? jobList.filter((j) => j.discoveredAt && j.discoveredAt >= since).length
+          : 0,
       });
-
-      const now = new Date().toISOString();
-      setSyncMeta((prev) => ({
-        syncedAt: statusData.lastSync ?? now,
-        jobCount: statusData.jobCount,
-        newToday: statusData.newToday,
-        newSinceVisit: jobs.filter(
-          (j) => j.discoveredAt && prev.lastVisitAt && j.discoveredAt >= prev.lastVisitAt,
-        ).length,
-        lastVisitAt: prev.lastVisitAt ?? now,
-      }));
-
       setApiStatus("ok");
       setSyncStatus("done");
     } catch {
       setApiStatus("offline");
       setSyncStatus("error");
+    } finally {
+      loading.current = false;
     }
-  }, [syncStatus]);
+  }, []);
 
-  // ── Auto-load on mount (background) ───────────────────────────────────
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadFromApi();
-    }, 600); // slight delay so UI renders first
+    // Deferred so the effect itself does not set state.
+    const timer = setTimeout(load, 0);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
+
+  const noteChange = useCallback(() => {
+    setRevision((n) => n + 1);
+    fetchActivity().then(setActivity, () => {});
   }, []);
 
-  const triggerSync = useCallback(() => {
-    loadFromApi();
-  }, [loadFromApi]);
+  /**
+   * Show `next` at once, then store it. Writes for one job run in order. If one
+   * fails, the job goes back to what the server has and the user is told.
+   */
+  const commit = useCallback(
+    (jobId: string, next: JobState, write: () => Promise<JobState>): Saved => {
+      show(jobId, next);
+      pending.current.set(jobId, (pending.current.get(jobId) ?? 0) + 1);
 
-  // ── Derived job list ───────────────────────────────────────────────────
-  // When API has returned jobs, use those exclusively (no seeds mixed in)
-  const jobs = useMemo(() => apiJobs ?? SEED_JOBS, [apiJobs]);
-
-  // ── Activity helper ────────────────────────────────────────────────────
-  const pushActivity = useCallback((ev: Omit<ActivityEvent, "id" | "ts">) => {
-    setActivity((prev) => {
-      const e: ActivityEvent = {
-        ...ev,
-        id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        ts: new Date().toISOString(),
+      const run = async () => {
+        let ok = true;
+        try {
+          confirmed.current = { ...confirmed.current, [jobId]: await write() };
+        } catch (err) {
+          ok = false;
+          toast.error(`Not saved. ${errorMessage(err)}`);
+        }
+        const left = (pending.current.get(jobId) ?? 1) - 1;
+        if (left > 0) {
+          pending.current.set(jobId, left);
+        } else {
+          pending.current.delete(jobId);
+          queues.current.delete(jobId);
+          show(jobId, confirmed.current[jobId]);
+        }
+        if (ok) noteChange();
+        return ok;
       };
-      return [e, ...prev].slice(0, 50);
-    });
-  }, []);
-
-  const nextPosition = useCallback(
-    (stage: Stage, current: Record<string, JobState>) => {
-      let max = 0;
-      for (const s of Object.values(current)) {
-        if (s.stage === stage && s.position > max) max = s.position;
-      }
-      return max + 1;
+      const result = (queues.current.get(jobId) ?? Promise.resolve()).then(run);
+      queues.current.set(jobId, result);
+      return result;
     },
-    [],
+    [show, noteChange],
   );
 
-  // ── API write helper ───────────────────────────────────────────────────
-  const apiWrite = useCallback(
-    (jobId: string, newState: JobState) => {
-      if (apiStatus === "ok" && parseDbId(jobId) !== null) {
-        // fire-and-forget, don't block UI
-        upsertApplicationState(jobId, newState).catch(() => {/* silent */});
-      }
+  const change = useCallback(
+    (jobId: string, patch: Partial<JobState>): Saved => {
+      const next = { ...(current.current[jobId] ?? BLANK_STATE), ...patch };
+      return commit(jobId, next, () => upsertApplicationState(jobId, next));
     },
-    [apiStatus],
+    [commit],
   );
 
-  // ── Mutations ──────────────────────────────────────────────────────────
   const saveJob = useCallback(
-    (jobId: string) => {
-      let nextState: JobState | null = null;
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur || cur.stage) return prev;
-        const s: JobState = {
-          ...cur,
-          stage: "Interested",
-          savedAt: new Date().toISOString(),
-          position: nextPosition("Interested", prev),
-          resumeVersion: null,
-        };
-        nextState = s;
-        return { ...prev, [jobId]: s };
+    async (jobId: string) => {
+      if (current.current[jobId]?.stage) return true;
+      return change(jobId, {
+        stage: "Interested",
+        savedAt: new Date().toISOString(),
+        position: endOf(current.current, "Interested"),
       });
-      const job = jobs.find((j) => j.id === jobId);
-      if (job) {
-        pushActivity({ kind: "saved", jobId, toStage: "Interested", label: `Saved → ${job.company} · ${job.title}` });
-      }
-      if (nextState) apiWrite(jobId, nextState);
     },
-    [nextPosition, pushActivity, jobs, apiWrite],
+    [change],
   );
 
   const openJob = useCallback(
     (jobId: string) => {
       const job = jobs.find((j) => j.id === jobId);
-      if (job && typeof window !== "undefined") {
-        window.open(job.url, "_blank", "noopener,noreferrer");
-      }
+      if (job) window.open(job.url, "_blank", "noopener,noreferrer");
     },
     [jobs],
   );
 
   const markApplied = useCallback(
-    (jobId: string, resumeId?: string) => {
+    (jobId: string, resume?: { id: string; version: string }) => {
       const now = new Date().toISOString();
-      let nextState: JobState | null = null;
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur) return prev;
-        const s: JobState = {
-          ...cur,
-          stage: "Applied",
-          savedAt: cur.savedAt ?? now,
-          appliedAt: now,
-          position: nextPosition("Applied", prev),
-          resumeVersion: cur.resumeVersion ?? "v1",
-          resumeId: resumeId ?? cur.resumeId ?? null,
-        };
-        nextState = s;
-        return { ...prev, [jobId]: s };
-      });
-      const job = jobs.find((j) => j.id === jobId);
-      if (job) {
-        pushActivity({ kind: "applied", jobId, toStage: "Applied", label: `Applied → ${job.company} · ${job.title}` });
-      }
-      if (nextState) apiWrite(jobId, nextState);
-    },
-    [nextPosition, pushActivity, jobs, apiWrite],
-  );
-
-  const toggleApplied = useCallback(
-    (jobId: string) => {
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur) return prev;
-        let s: JobState;
-        if (cur.stage === "Applied") {
-          s = { ...cur, stage: cur.savedAt ? "Interested" : null, appliedAt: null };
-        } else {
-          const now = new Date().toISOString();
-          s = {
-            ...cur,
-            stage: "Applied",
-            appliedAt: now,
-            savedAt: cur.savedAt ?? now,
-            position: nextPosition("Applied", prev),
-          };
-        }
-        apiWrite(jobId, s);
-        return { ...prev, [jobId]: s };
+      return change(jobId, {
+        stage: "Applied",
+        savedAt: current.current[jobId]?.savedAt ?? now,
+        appliedAt: now,
+        position: endOf(current.current, "Applied"),
+        ...(resume && { resumeId: resume.id, resumeVersion: resume.version }),
       });
     },
-    [nextPosition, apiWrite],
+    [change],
   );
 
   const updateOutcome = useCallback(
-    (jobId: string, data: OutcomeData) => {
-      let nextState: JobState | null = null;
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur) return prev;
-        const s: JobState = { ...cur, outcome: data };
-        nextState = s;
-        return { ...prev, [jobId]: s };
-      });
-      if (nextState) apiWrite(jobId, nextState);
-    },
-    [apiWrite],
+    (jobId: string, outcome: OutcomeData) => change(jobId, { outcome }),
+    [change],
   );
+
+  const unrejectJob = useCallback((jobId: string) => change(jobId, { hidden: false }), [change]);
 
   const rejectJob = useCallback(
-    (jobId: string) => {
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur) return prev;
-        const s: JobState = { ...cur, hidden: true };
-        apiWrite(jobId, s);
-        return { ...prev, [jobId]: s };
-      });
-      const job = jobs.find((j) => j.id === jobId);
-      if (job) {
-        pushActivity({ kind: "rejected", jobId, label: `Hidden → ${job.company} · ${job.title}` });
+    async (jobId: string) => {
+      const saved = await change(jobId, { hidden: true });
+      if (saved) {
+        toast(`Skipped → ${jobs.find((j) => j.id === jobId)?.company ?? "job"}`, {
+          action: { label: "Undo", onClick: () => void unrejectJob(jobId) },
+        });
       }
+      return saved;
     },
-    [pushActivity, jobs, apiWrite],
+    [change, jobs, unrejectJob],
   );
 
-  const unrejectJob = useCallback((jobId: string) => {
-    setStates((prev) => {
-      const cur = prev[jobId];
-      if (!cur) return prev;
-      const s: JobState = { ...cur, hidden: false };
-      apiWrite(jobId, s);
-      return { ...prev, [jobId]: s };
-    });
-  }, [apiWrite]);
+  const snoozeJob = useCallback(
+    (jobId: string, until: string | null) => {
+      const next = { ...(current.current[jobId] ?? BLANK_STATE), snoozedUntil: until };
+      return commit(jobId, next, () => snoozeJobRequest(jobId, until));
+    },
+    [commit],
+  );
 
   const moveCardToStage = useCallback(
-    (jobId: string, stage: Stage, position?: number) => {
-      setStates((prev) => {
-        const cur = prev[jobId];
-        if (!cur) return prev;
-        const fromStage = cur.stage;
-        const pos = position ?? nextPosition(stage, prev);
-        const stamps: Partial<JobState> = {};
-        if (stage !== "Interested" && !cur.appliedAt) {
-          stamps.appliedAt = new Date().toISOString();
-        }
-        const next: JobState = {
-          ...cur,
-          ...stamps,
-          stage,
-          position: pos,
-          savedAt: cur.savedAt ?? new Date().toISOString(),
-        };
-        apiWrite(jobId, next);
-        if (fromStage !== stage) {
-          setTimeout(() => {
-            const job = jobs.find((j) => j.id === jobId);
-            if (job) {
-              pushActivity({ kind: "stage_changed", jobId, fromStage, toStage: stage, label: `${job.company} · ${job.title} → ${stage}` });
-            }
-          }, 0);
-        }
-        return { ...prev, [jobId]: next };
+    async (jobId: string, stage: Stage, index?: number) => {
+      const now = new Date().toISOString();
+      const cur = current.current[jobId] ?? BLANK_STATE;
+      const move: Partial<JobState> = {
+        stage,
+        savedAt: cur.savedAt ?? now,
+        appliedAt: stage === "Interested" ? cur.appliedAt : (cur.appliedAt ?? now),
+      };
+      if (index === undefined) {
+        return change(jobId, { ...move, position: endOf(current.current, stage) });
+      }
+      const order = columnIds(current.current, stage).filter((id) => id !== jobId);
+      order.splice(index, 0, jobId);
+      const writes = order.flatMap((id, i) => {
+        const position = i + 1;
+        if (id === jobId) return [change(id, { ...move, position })];
+        return current.current[id].position === position ? [] : [change(id, { position })];
       });
+      return (await Promise.all(writes)).every(Boolean);
     },
-    [nextPosition, pushActivity, jobs, apiWrite],
+    [change],
   );
-
-  const reorderInStage = useCallback((jobIds: string[], stage: Stage) => {
-    setStates((prev) => {
-      const next = { ...prev };
-      jobIds.forEach((id, idx) => {
-        const cur = next[id];
-        if (!cur) return;
-        next[id] = { ...cur, stage, position: idx + 1 };
-      });
-      return next;
-    });
-  }, []);
-
-  const reseed = useCallback(() => {
-    try { localStorage.removeItem(STATE_KEY); } catch {}
-    try { localStorage.removeItem(SYNC_KEY); } catch {}
-    setStates(initialStates());
-    setActivity(initialActivity());
-    setApiJobs(null);
-    setSyncMeta(defaultSyncMeta());
-    setSyncStatus("idle");
-    setApiStatus("loading");
-  }, []);
 
   const value = useMemo<JobsContextValue>(
     () => ({
@@ -494,25 +320,23 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       activity,
       syncStatus,
       syncMeta,
-      triggerSync,
+      triggerSync: load,
       apiStatus,
+      revision,
+      noteChange,
       saveJob,
       openJob,
       markApplied,
       rejectJob,
       unrejectJob,
-      toggleApplied,
+      snoozeJob,
       updateOutcome,
       moveCardToStage,
-      reorderInStage,
-      reseed,
     }),
     [
-      jobs, states, activity,
-      syncStatus, syncMeta, triggerSync,
-      apiStatus,
-      saveJob, openJob, markApplied, rejectJob, unrejectJob,
-      toggleApplied, updateOutcome, moveCardToStage, reorderInStage, reseed,
+      jobs, states, activity, syncStatus, syncMeta, load, apiStatus, revision, noteChange,
+      saveJob, openJob, markApplied, rejectJob, unrejectJob, snoozeJob,
+      updateOutcome, moveCardToStage,
     ],
   );
 
@@ -527,15 +351,15 @@ export function useJobs() {
   return ctx;
 }
 
-export function useInboxJobs() {
+export function useInboxJobs(showHidden = false) {
   const { jobs, states } = useJobs();
   return jobs
-    .filter((j) => !states[j.id]?.hidden)
+    .filter((j) => !!states[j.id]?.hidden === showHidden)
     .sort((a, b) => {
       const da = a.discoveredAt ?? a.postedAt;
       const db = b.discoveredAt ?? b.postedAt;
       if (da !== db) return db.localeCompare(da);
-      return b.matchScore - a.matchScore;
+      return (b.matchScore ?? -1) - (a.matchScore ?? -1);
     });
 }
 
@@ -558,33 +382,44 @@ export function useTrackerByStage() {
   return byStage;
 }
 
+const INTERVIEWING = new Set<Stage>(["Interview", "HR", "Offer"]);
+
 export function useStats() {
-  const { jobs, states, activity } = useJobs();
-  const visible = jobs.filter((j) => !states[j.id]?.hidden);
-  let interviews = 0, offers = 0, appliedToday = 0;
-  const today = new Date().toISOString().slice(0, 10);
-  for (const j of jobs) {
-    const s = states[j.id];
-    if (!s?.stage) continue;
-    if (s.stage === "Interview" || s.stage === "HR" || s.stage === "Offer") interviews++;
-    if (s.stage === "Offer") offers++;
-    if (s.appliedAt && s.appliedAt.slice(0, 10) === today) appliedToday++;
-  }
-  const applied = Object.values(states).filter(
-    (s) => s?.stage && s.stage !== "Interested" && s.stage !== "Rejected",
-  ).length;
-  const interviewRate = applied ? interviews / Math.max(applied, 1) : 0;
-  const matchAvg =
-    visible.reduce((acc, j) => acc + j.matchScore, 0) / Math.max(visible.length, 1);
+  const { jobs, states } = useJobs();
+  const today = new Date().toDateString();
+  const isToday = (iso: string | null) => !!iso && new Date(iso).toDateString() === today;
+
+  const tracked = jobs.map((j) => states[j.id]).filter((s) => s?.stage);
+  const applied = tracked.filter((s) => s.stage !== "Interested");
+  const interviews = tracked.filter((s) => INTERVIEWING.has(s.stage!)).length;
+  const scores = jobs.flatMap((j) =>
+    !states[j.id]?.hidden && j.matchScore !== null ? [j.matchScore] : [],
+  );
   return {
     newJobs: jobs.filter((j) => !states[j.id]?.hidden && !states[j.id]?.stage).length,
-    appliedToday,
-    inTracker: Object.values(states).filter((s) => s?.stage).length,
+    appliedToday: applied.filter((s) => isToday(s.appliedAt)).length,
     interviews,
-    offers,
-    interviewRate,
-    matchAvg,
-    activityCount: activity.length,
-    totalApplications: applied + offers,
+    offers: tracked.filter((s) => s.stage === "Offer").length,
+    /** null when there is nothing to average or divide by */
+    interviewRate: applied.length ? interviews / applied.length : null,
+    matchAvg: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null,
+    scoredJobs: scores.length,
+    activeApplications: applied.filter((s) => s.stage !== "Rejected").length,
   };
+}
+
+/** Counts per local day for the last `days` days, oldest first. */
+export function countByDay(dates: (string | null | undefined)[], days = 10): number[] {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const counts = new Array<number>(days).fill(0);
+  for (const iso of dates) {
+    if (!iso) continue;
+    const day = new Date(iso);
+    day.setHours(0, 0, 0, 0);
+    // Rounding absorbs the hour gained or lost when the clocks change.
+    const ago = Math.round((start.getTime() - day.getTime()) / 86_400_000);
+    if (ago >= 0 && ago < days) counts[days - 1 - ago]++;
+  }
+  return counts;
 }

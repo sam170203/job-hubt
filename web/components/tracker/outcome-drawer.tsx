@@ -16,6 +16,10 @@ import {
   type Stage,
 } from "@/lib/types";
 import { ArrowUpRight, Trash2 } from "lucide-react";
+import { useDraftDialog } from "@/components/today/draft-dialog";
+import { createReminder } from "@/lib/api-client";
+import { errorMessage } from "@/lib/http";
+import { formatWhen, isoToLocalInput, localInputToIso } from "@/lib/snooze";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -81,6 +85,93 @@ function Section({ label, children }: { label: string; children: React.ReactNode
         <span className="text-[var(--text-dim)]">{"//"}</span> {label}
       </div>
       {children}
+    </div>
+  );
+}
+
+function DateField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="block font-mono text-[10px] text-[var(--text-mute)]">
+      {label}
+      <input
+        type="datetime-local"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="mt-1 w-full rounded-[2px] border border-[var(--border-bright)] bg-[var(--bg-1)] px-2 py-1.5 font-mono text-[10.5px] text-[var(--text)] [color-scheme:dark] outline-none focus:border-[var(--acc)]/40"
+      />
+    </label>
+  );
+}
+
+// ── Email and reminders, for every stage ───────────────────────────────────
+
+const SMALL_BUTTON =
+  "rounded-[2px] border border-[var(--border-bright)] px-2 py-1 font-mono text-[10px] text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40";
+
+function NextSteps({ job, stage }: { job: Job; stage: Stage }) {
+  const { openFor, dialog } = useDraftDialog();
+  const { noteChange } = useJobs();
+  const [note, setNote] = useState("");
+  const [when, setWhen] = useState("");
+  const dueAt = localInputToIso(when);
+
+  async function addReminder() {
+    if (!dueAt) return;
+    try {
+      await createReminder(job.id, dueAt, note.trim());
+      toast.success(`Reminder set for ${formatWhen(dueAt)}`);
+      setNote("");
+      setWhen("");
+      noteChange();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
+  return (
+    <div className="mt-6 space-y-4 border-t border-[var(--border)] pt-4">
+      <Section label="Write an email">
+        <div className="flex flex-wrap gap-1.5">
+          {stage === "Applied" && (
+            <button onClick={() => openFor(job.id, "follow_up_1")} className={SMALL_BUTTON}>
+              follow-up
+            </button>
+          )}
+          {stage !== "Interested" && stage !== "Rejected" && (
+            <button onClick={() => openFor(job.id, "scheduling")} className={SMALL_BUTTON}>
+              scheduling
+            </button>
+          )}
+          <button onClick={() => openFor(job.id, "outreach")} className={SMALL_BUTTON}>
+            introduction
+          </button>
+        </div>
+      </Section>
+      <Section label="Remind me">
+        <div className="space-y-2">
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={500}
+            aria-label="Reminder text"
+            placeholder="What should we remind you about?"
+            className="w-full rounded-[2px] border border-[var(--border-bright)] bg-[var(--bg-1)] px-2 py-1.5 font-mono text-[10.5px] text-[var(--text)] outline-none placeholder:text-[var(--text-mute)] focus:border-[var(--acc)]/40"
+          />
+          <DateField label="When" value={when} onChange={setWhen} />
+          <button disabled={!note.trim() || !dueAt} onClick={addReminder} className={SMALL_BUTTON}>
+            add reminder
+          </button>
+        </div>
+      </Section>
+      {dialog}
     </div>
   );
 }
@@ -166,7 +257,6 @@ function RejectionForm({ outcome, onSave }: { outcome: OutcomeData; onSave: (p: 
       <button
         onClick={() => {
           onSave({ rejectionType: rejType, rejectionNote: rejNote, missingSkills: missing });
-          toast.success("rejection logged");
         }}
         className="w-full rounded-[2px] border border-[rgba(74,222,128,.3)] bg-[rgba(74,222,128,.06)] px-3 py-2 font-mono text-[10.5px] text-[var(--acc)] transition-colors hover:bg-[rgba(74,222,128,.12)]"
       >
@@ -198,6 +288,7 @@ function InterviewForm({
   const [roundType, setRoundType] = useState("");
   const [topics, setTopics] = useState("");
   const [rating, setRating] = useState(0);
+  const [when, setWhen] = useState("");
   const [roundOutcome, setRoundOutcome] = useState<OutcomeRound["outcome"]>("pending");
 
   const addRound = useCallback(() => {
@@ -209,14 +300,15 @@ function InterviewForm({
       selfRating: rating,
       outcome: roundOutcome,
       recordedAt: new Date().toISOString(),
+      scheduledAt: localInputToIso(when),
     };
     onSave({ rounds: [...outcome.rounds, round] });
     setRoundType("");
     setTopics("");
+    setWhen("");
     setRating(0);
     setRoundOutcome("pending");
-    toast.success(`${roundType} logged`);
-  }, [roundType, topics, rating, roundOutcome, outcome.rounds, onSave]);
+  }, [roundType, topics, rating, when, roundOutcome, outcome.rounds, onSave]);
 
   const deleteRound = useCallback(
     (id: string) => onSave({ rounds: outcome.rounds.filter((r) => r.id !== id) }),
@@ -235,6 +327,9 @@ function InterviewForm({
               >
                 <div className="flex items-center gap-2 font-mono text-[10px]">
                   <span className="text-[var(--text)]">{r.roundType}</span>
+                  {r.scheduledAt && (
+                    <span className="text-[var(--amber)]">· {formatWhen(r.scheduledAt)}</span>
+                  )}
                   {r.topics && <span className="text-[var(--text-mute)]">· {r.topics}</span>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -278,6 +373,8 @@ function InterviewForm({
               <option key={rt.value} value={rt.label}>{rt.label}</option>
             ))}
           </select>
+
+          <DateField label="When (we remind you a day before)" value={when} onChange={setWhen} />
 
           <input
             value={topics}
@@ -367,20 +464,25 @@ function OfferForm({
   const [bonus, setBonus] = useState(outcome.offerBonus);
   const [equity, setEquity] = useState(outcome.offerEquity);
   const [equityType, setEquityType] = useState(outcome.offerEquityType);
+  const [deadline, setDeadline] = useState(isoToLocalInput(outcome.offerDeadline));
+
+  const details = useCallback(
+    (): Partial<OutcomeData> => ({
+      offerBase: base ? Number(base) : null,
+      offerBonus: bonus,
+      offerEquity: equity,
+      offerEquityType: equityType,
+      offerDeadline: localInputToIso(deadline),
+    }),
+    [base, bonus, equity, equityType, deadline],
+  );
 
   const decide = useCallback(
     (decision: "accepted" | "declined") => {
-      onSave({
-        offerBase: base ? Number(base) : null,
-        offerBonus: bonus,
-        offerEquity: equity,
-        offerEquityType: equityType,
-        offerDecision: decision,
-      });
-      toast.success(`offer ${decision}`);
+      onSave({ ...details(), offerDecision: decision });
       onClose();
     },
-    [onSave, onClose, base, bonus, equity, equityType],
+    [onSave, onClose, details],
   );
 
   return (
@@ -436,6 +538,15 @@ function OfferForm({
         </div>
       </Section>
 
+      <DateField
+        label="Decide by (we remind you two days before)"
+        value={deadline}
+        onChange={setDeadline}
+      />
+      <button onClick={() => onSave(details())} className={cn(SMALL_BUTTON, "w-full py-1.5")}>
+        save offer details
+      </button>
+
       <Section label="Decision">
         <div className="flex gap-2">
           <button
@@ -464,7 +575,9 @@ function DrawerBody({ job, state, onClose }: { job: Job; state: JobState; onClos
   const outcome = state.outcome ?? EMPTY_OUTCOME;
 
   const save = useCallback(
-    (patch: Partial<OutcomeData>) => updateOutcome(job.id, { ...outcome, ...patch }),
+    async (patch: Partial<OutcomeData>) => {
+      if (await updateOutcome(job.id, { ...outcome, ...patch })) toast.success("Saved");
+    },
     [job.id, updateOutcome, outcome],
   );
 
@@ -490,7 +603,7 @@ function DrawerBody({ job, state, onClose }: { job: Job; state: JobState; onClos
             href={job.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="ml-auto flex items-center gap-1 font-mono text-[10px] text-[var(--text-dim)] hover:text-[var(--acc)]"
+            className="mr-8 ml-auto flex items-center gap-1 font-mono text-[10px] text-[var(--text-dim)] hover:text-[var(--acc)]"
           >
             jd <ArrowUpRight className="h-2.5 w-2.5" strokeWidth={1.5} />
           </a>
@@ -521,12 +634,13 @@ function DrawerBody({ job, state, onClose }: { job: Job; state: JobState; onClos
         {stage === "Offer" && <OfferForm outcome={outcome} onSave={save} onClose={onClose} />}
 
         {!isOutcomeStage && <StageButtons currentStage={stage} onMove={moveTo} />}
+        <NextSteps job={job} stage={stage} />
       </div>
 
       {/* Footer */}
       <div className="shrink-0 border-t border-[var(--border)] px-4 py-2 font-mono text-[9.5px] text-[var(--text-mute)]">
         <kbd className="rounded-[2px] border border-[var(--border)] px-1 py-px text-[var(--acc)]/70">esc</kbd>{" "}
-        close · auto-persisted
+        close
       </div>
     </div>
   );

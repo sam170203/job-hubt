@@ -1,266 +1,71 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import {
-  Copy,
-  Check,
-  ArrowRight,
-  AlertCircle,
-  Clock,
-  FileQuestion,
-  CalendarX,
-  TrendingUp,
-} from "lucide-react";
+import { ArrowRight, AlertCircle, FileQuestion, CalendarX, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { useJobs } from "@/lib/jobs-context";
 import { useResumes } from "@/lib/hooks/use-resumes";
-import { getBestMatch } from "@/lib/resume-scoring";
 import { fetchTodayQueue } from "@/lib/api-client";
+import { errorMessage } from "@/lib/http";
+import { formatWhen } from "@/lib/snooze";
+import { ResumeSelectDialog } from "@/components/resumes/resume-select-dialog";
 import { ApplyTodayQueue } from "@/components/today/apply-today-queue";
+import { RemindersSection } from "@/components/today/reminders-section";
+import { WeeklyReviewSection } from "@/components/today/weekly-review";
+import { Card, Divider, EmptyRow, LoadError, SectionTitle } from "@/components/today/today-ui";
 import { cn } from "@/lib/utils";
-import type {
-  Job,
-  JobState,
-  Recommendation,
-  RecommendationDecision,
-  ResumeMatch,
-  TodayQueueItem,
-} from "@/lib/types";
-
-// ── Utils ──────────────────────────────────────────────────────────────────
-
-function daysSince(iso: string | null | undefined): number {
-  if (!iso) return 999;
-  return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000));
-}
-
-function computeAps(job: Job): number {
-  const days = daysSince(job.discoveredAt ?? job.postedAt);
-  const fresh =
-    days === 0 ? 1.0
-    : days <= 1 ? 0.85
-    : days <= 3 ? 0.6
-    : days <= 7 ? 0.3
-    : 0.0;
-  return job.matchScore * 0.7 + fresh * 0.3;
-}
-
-function fallbackRecommendation(job: Job, bestMatch: ResumeMatch | null): Recommendation {
-  const aps = computeAps(job);
-  const score = Math.round(aps * 100);
-  const reasons: string[] = [];
-  if (bestMatch) {
-    reasons.push(bestMatch.score >= 70 ? "strong resume match" : "resume match");
-  } else {
-    reasons.push("no active resume");
-  }
-  reasons.push(aps >= 0.6 ? "recently posted" : "posted earlier");
-  return {
-    jobId: job.id,
-    score,
-    decision: (aps >= 0.8 ? "apply" : "consider") as RecommendationDecision,
-    reasons,
-    matchedSkills: bestMatch?.matchedSkills ?? [],
-    missingSkills: bestMatch?.missingSkills ?? [],
-    bestResumeId: bestMatch?.resumeId ?? null,
-    bestResumeName: bestMatch?.resumeName ?? null,
-  };
-}
-
-function followUpTemplate(job: Job, state: JobState): string {
-  const days = daysSince(state.appliedAt);
-  const topSkill = job.skills[0] ?? "engineering";
-  return `Subject: Following up – ${job.title} at ${job.company}
-
-Hi ${job.company} Recruiting Team,
-
-I wanted to follow up on my application for the ${job.title} role, submitted ${days} days ago. I remain very interested in this opportunity and believe my background in ${topSkill} is a strong match.
-
-Please let me know if you need anything additional from me, or if there's a timeline I should be aware of.
-
-Thank you for your time.`;
-}
-
-// ── Primitives ─────────────────────────────────────────────────────────────
-
-function SectionTitle({
-  children,
-  count,
-  countTone = "neutral",
-  action,
-}: {
-  children: React.ReactNode;
-  count?: number;
-  countTone?: "green" | "amber" | "red" | "blue" | "neutral";
-  action?: React.ReactNode;
-}) {
-  const badgeClass = {
-    green:   "bg-green-950/60 text-green-400 ring-1 ring-green-800/50",
-    amber:   "bg-amber-950/60 text-amber-400 ring-1 ring-amber-800/50",
-    red:     "bg-red-950/60   text-red-400   ring-1 ring-red-800/50",
-    blue:    "bg-sky-950/60   text-sky-400   ring-1 ring-sky-800/50",
-    neutral: "bg-[var(--bg-2)] text-[var(--text-dim)] ring-1 ring-[var(--border-bright)]",
-  }[countTone];
-
-  return (
-    <div className="mb-3 flex items-center gap-2">
-      <h2 className="text-[11px] font-medium tracking-wide text-[var(--text-dim)] uppercase">
-        {children}
-      </h2>
-      {count !== undefined && (
-        <span className={cn("rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums", badgeClass)}>
-          {count}
-        </span>
-      )}
-      {action && <div className="ml-auto">{action}</div>}
-    </div>
-  );
-}
-
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return (
-    <div className={cn("rounded-md border border-[var(--border)] bg-[var(--bg-1)] p-4", className)}>
-      {children}
-    </div>
-  );
-}
-
-function EmptyRow({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="py-5 text-center text-[11px] text-[var(--text-mute)]">{children}</div>
-  );
-}
-
-function Divider() {
-  return <div className="my-0.5 h-px bg-[var(--border-dim)]" />;
-}
-
-// ── Stat chip used in Weekly Progress ─────────────────────────────────────
-
-function StatChip({
-  label,
-  value,
-  sub,
-  tone = "neutral",
-}: {
-  label: string;
-  value: number | string;
-  sub?: string;
-  tone?: "green" | "amber" | "blue" | "neutral";
-}) {
-  const valueClass = {
-    green:   "text-green-400",
-    amber:   "text-amber-400",
-    blue:    "text-sky-400",
-    neutral: "text-[var(--text)]",
-  }[tone];
-
-  return (
-    <div className="flex flex-col gap-0.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5">
-      <span className="text-[10px] text-[var(--text-mute)]">{label}</span>
-      <span className={cn("font-mono text-[22px] font-medium leading-none tabular-nums", valueClass)}>
-        {value}
-      </span>
-      {sub && <span className="text-[9.5px] text-[var(--text-mute)]">{sub}</span>}
-    </div>
-  );
-}
-
-// ── Copy button ────────────────────────────────────────────────────────────
-
-function CopyButton({ text, label = "copy" }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <button
-      onClick={handleCopy}
-      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]"
-    >
-      {copied ? (
-        <Check className="h-3 w-3 text-green-400" strokeWidth={1.5} />
-      ) : (
-        <Copy className="h-3 w-3" strokeWidth={1.5} />
-      )}
-      {copied ? "copied" : label}
-    </button>
-  );
-}
+import type { Job, Resume, TodayQueueItem } from "@/lib/types";
 
 // ── Section 1: Apply Today ────────────────────────────────────────────────
 
 function ApplyTodaySection() {
-  const { jobs, states, markApplied, saveJob, openJob, rejectJob } = useJobs();
+  const { states, apiStatus, markApplied, saveJob, openJob, rejectJob, snoozeJob } = useJobs();
   const { resumes } = useResumes();
-  const [liveItems, setLiveItems] = useState<TodayQueueItem[] | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [items, setItems] = useState<TodayQueueItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [applying, setApplying] = useState<Job | null>(null);
 
-  const fallback = useMemo<TodayQueueItem[]>(() => {
-    return jobs
-      .filter((j) => {
-        const s = states[j.id];
-        return !s?.hidden && !s?.stage;
-      })
-      .map((j) => ({
-        job: j,
-        recommendation: fallbackRecommendation(j, getBestMatch(resumes, j)),
-        state: null,
-      }))
-      .sort((a, b) => b.recommendation.score - a.recommendation.score)
-      .slice(0, 15);
-  }, [jobs, states, resumes]);
+  const load = useCallback(
+    () =>
+      fetchTodayQueue(15).then(
+        (rows) => {
+          setItems(rows);
+          setError(null);
+        },
+        (err) => setError(errorMessage(err)),
+      ),
+    [],
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    fetchTodayQueue(15)
-      .then((items) => {
-        if (!cancelled) setLiveItems(items);
-      })
-      .catch(() => {
-        if (!cancelled) setUnavailable(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void load();
+  }, [load, apiStatus]);
 
-  const items = liveItems ?? fallback;
+  // Hide a job as soon as it is handled; it comes back if saving fails or is undone.
+  const visible = (items ?? []).filter(({ job, state }) => {
+    const now = states[job.id];
+    return (
+      !now?.hidden &&
+      (now?.snoozedUntil ?? null) === (state?.snoozedUntil ?? null) &&
+      (now?.stage ?? null) === (state?.stage ?? null)
+    );
+  });
 
-  const companyFor = (jobId: string) =>
-    items.find((i) => i.job.id === jobId)?.job.company ?? "job";
-
-  const removeFromLive = (jobId: string) => {
-    if (liveItems) setLiveItems(liveItems.filter((i) => i.job.id !== jobId));
+  const report = async (saved: Promise<boolean>, message: string) => {
+    if (await saved) toast.success(message);
   };
+  const company = (jobId: string) => items?.find((i) => i.job.id === jobId)?.job.company ?? "job";
 
-  const handleApply = (jobId: string) => {
-    markApplied(jobId);
-    toast.success(`Applied → ${companyFor(jobId)}`);
-    removeFromLive(jobId);
-  };
-
-  const handleSave = (jobId: string) => {
-    saveJob(jobId);
-    toast.success(`Saved → ${companyFor(jobId)}`);
-    removeFromLive(jobId);
-  };
-
-  const handleSkip = (jobId: string) => {
-    rejectJob(jobId);
-    toast.success(`Skipped → ${companyFor(jobId)}`);
-    removeFromLive(jobId);
+  const apply = (resume?: Resume) => {
+    if (applying) void report(markApplied(applying.id, resume), `Applied → ${applying.company}`);
+    setApplying(null);
   };
 
   return (
     <Card>
       <SectionTitle
-        count={items.length}
+        count={visible.length}
         countTone="green"
         action={
           <Link href="/inbox" className="flex items-center gap-1 text-[10px] text-[var(--text-mute)] hover:text-[var(--text-dim)]">
@@ -271,124 +76,31 @@ function ApplyTodaySection() {
         Apply Today
       </SectionTitle>
 
-      {/* column headers */}
-      <div className="mb-1.5 grid grid-cols-[3.25rem_1fr_auto] items-center gap-2 px-0.5 text-[9px] uppercase tracking-wide text-[var(--text-mute)]">
-        <span>Score</span>
-        <span>Company / Role</span>
-        <span>Actions</span>
-      </div>
-
-      {unavailable && items.length > 0 && (
-        <div className="mb-1.5 text-[9.5px] text-[var(--text-mute)]">
-          Live recommendations unavailable — showing local estimates.
-        </div>
-      )}
-
-      <ApplyTodayQueue
-        items={items}
-        unavailable={unavailable}
-        onApply={handleApply}
-        onSave={handleSave}
-        onSkip={handleSkip}
-        onSnooze={() => {}}
-        onOpen={openJob}
-      />
-    </Card>
-  );
-}
-
-// ── Section 2: Follow-Ups Due ─────────────────────────────────────────────
-
-function FollowUpSection() {
-  const { jobs, states } = useJobs();
-  const [previewId, setPreviewId] = useState<string | null>(null);
-
-  const followUps = useMemo(() => {
-    return jobs
-      .filter((j) => {
-        const s = states[j.id];
-        return s?.stage === "Applied" && s.appliedAt && daysSince(s.appliedAt) >= 7;
-      })
-      .map((j) => ({
-        job: j,
-        state: states[j.id]!,
-        days: daysSince(states[j.id]?.appliedAt),
-      }))
-      .sort((a, b) => b.days - a.days);
-  }, [jobs, states]);
-
-  return (
-    <Card>
-      <SectionTitle
-        count={followUps.length}
-        countTone={followUps.length > 0 ? "amber" : "neutral"}
-      >
-        Follow-Ups Due
-      </SectionTitle>
-
-      {followUps.length === 0 ? (
-        <EmptyRow>All applications within 7 days.</EmptyRow>
+      {error ? (
+        <LoadError message={error} onRetry={load} />
+      ) : items === null ? (
+        <EmptyRow>Loading…</EmptyRow>
       ) : (
-        <div className="space-y-0">
-          {followUps.map(({ job, state, days }, idx) => {
-            const template = followUpTemplate(job, state);
-            const isPreview = previewId === job.id;
-            const priority = days >= 21 ? "high" : days >= 14 ? "medium" : "low";
-
-            return (
-              <div key={job.id}>
-                {idx > 0 && <Divider />}
-                <div className="py-2">
-                  <div className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="font-mono text-[11px] font-medium text-[var(--cyan)]">
-                        {job.company}
-                      </span>
-                      <span className="ml-1.5 font-mono text-[10px] text-[var(--text-dim)]">
-                        {job.title}
-                      </span>
-                    </div>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full px-2 py-0.5 font-mono text-[9.5px] tabular-nums",
-                        priority === "high"
-                          ? "bg-red-950/50 text-red-400"
-                          : priority === "medium"
-                            ? "bg-amber-950/50 text-amber-400"
-                            : "bg-[var(--bg-2)] text-[var(--text-mute)]",
-                      )}
-                    >
-                      {days}d
-                    </span>
-                  </div>
-
-                  <div className="mt-1.5 flex items-center gap-0.5">
-                    <button
-                      onClick={() => setPreviewId(isPreview ? null : job.id)}
-                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]"
-                    >
-                      {isPreview ? "hide" : "preview"}
-                    </button>
-                    <CopyButton text={template} label="copy" />
-                    <a
-                      href={`mailto:?subject=${encodeURIComponent(`Following up – ${job.title} at ${job.company}`)}&body=${encodeURIComponent(template)}`}
-                      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-mute)] transition-colors hover:bg-[var(--bg-2)] hover:text-[var(--text-dim)]"
-                    >
-                      open draft
-                    </a>
-                  </div>
-
-                  {isPreview && (
-                    <div className="mt-2 rounded border border-[var(--border)] bg-[var(--bg)] p-2.5 font-mono text-[9.5px] leading-relaxed text-[var(--text-dim)] whitespace-pre-wrap">
-                      {template}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ApplyTodayQueue
+          items={visible}
+          onApply={(id) => setApplying(visible.find((i) => i.job.id === id)?.job ?? null)}
+          onSave={(id) => void report(saveJob(id), `Saved → ${company(id)}`)}
+          onSkip={(id) => void rejectJob(id)}
+          onSnooze={(id, until) =>
+            void report(snoozeJob(id, until), `Snoozed → ${company(id)} until ${formatWhen(until)}`)
+          }
+          onOpen={openJob}
+        />
       )}
+
+      <ResumeSelectDialog
+        open={applying !== null}
+        job={applying}
+        resumes={resumes}
+        onConfirm={(id) => apply(resumes.find((r) => r.id === id))}
+        onSkip={() => apply()}
+        onClose={() => setApplying(null)}
+      />
     </Card>
   );
 }
@@ -397,7 +109,7 @@ function FollowUpSection() {
 
 type AttentionItem = {
   id: string;
-  kind: "stale" | "no_resume" | "interview_gap" | "incomplete_outcome";
+  kind: "no_resume" | "interview_gap" | "incomplete_outcome";
   label: string;
   sub: string;
 };
@@ -411,16 +123,6 @@ function AttentionSection() {
     for (const job of jobs) {
       const s = states[job.id];
       if (!s?.stage) continue;
-
-      // Applications waiting > 7 days with no follow-up logged
-      if (s.stage === "Applied" && s.appliedAt && daysSince(s.appliedAt) >= 7) {
-        result.push({
-          id: `stale-${job.id}`,
-          kind: "stale",
-          label: job.company,
-          sub: `Applied ${daysSince(s.appliedAt)}d ago · no update`,
-        });
-      }
 
       // Applied but no resume selected
       if (
@@ -464,7 +166,6 @@ function AttentionSection() {
 
   const iconFor = (kind: AttentionItem["kind"]) => {
     switch (kind) {
-      case "stale":            return Clock;
       case "no_resume":        return FileQuestion;
       case "interview_gap":    return CalendarX;
       case "incomplete_outcome": return AlertCircle;
@@ -517,6 +218,8 @@ function AttentionSection() {
 function InterviewsSection() {
   const { jobs, states } = useJobs();
 
+  const [now] = useState(() => new Date());
+
   const active = useMemo(() => {
     return jobs
       .filter((j) => {
@@ -546,6 +249,9 @@ function InterviewsSection() {
           {active.map(({ job, state }, idx) => {
             const rounds = state.outcome?.rounds ?? [];
             const pending = rounds.filter((r) => r.outcome === "pending");
+            const upcoming = pending
+              .flatMap((r) => (r.scheduledAt && new Date(r.scheduledAt) > now ? [r.scheduledAt] : []))
+              .sort()[0];
             const stageColor =
               state.stage === "HR"
                 ? "bg-amber-950/50 text-amber-400"
@@ -570,6 +276,12 @@ function InterviewsSection() {
                       {state.stage}
                     </span>
                   </div>
+
+                  {upcoming && (
+                    <div className="mt-1 font-mono text-[10.5px] text-[var(--amber)]">
+                      {formatWhen(upcoming)}
+                    </div>
+                  )}
 
                   {rounds.length > 0 ? (
                     <div className="mt-1.5 flex flex-wrap gap-1">
@@ -615,90 +327,6 @@ function InterviewsSection() {
   );
 }
 
-// ── Section 5: Weekly Progress ────────────────────────────────────────────
-
-function WeeklyProgress() {
-  const { jobs, states } = useJobs();
-  const [now] = useState(() => Date.now());
-
-  const stats = useMemo(() => {
-    const weekAgo = now - 7 * 86_400_000;
-
-    let appliedThisWeek = 0;
-    let interviewsActive = 0;
-    let offers = 0;
-    let totalApplied = 0;
-    let totalResponded = 0;
-
-    for (const job of jobs) {
-      const s = states[job.id];
-      if (!s?.stage) continue;
-
-      if (s.appliedAt && new Date(s.appliedAt).getTime() >= weekAgo) {
-        appliedThisWeek++;
-      }
-
-      if (
-        s.stage === "Applied" ||
-        s.stage === "OA" ||
-        s.stage === "Interview" ||
-        s.stage === "HR" ||
-        s.stage === "Offer" ||
-        s.stage === "Rejected"
-      ) {
-        totalApplied++;
-      }
-
-      if (
-        s.stage === "OA" ||
-        s.stage === "Interview" ||
-        s.stage === "HR" ||
-        s.stage === "Offer" ||
-        s.stage === "Rejected"
-      ) {
-        totalResponded++;
-      }
-
-      if (s.stage === "Interview" || s.stage === "HR") interviewsActive++;
-      if (s.stage === "Offer") offers++;
-    }
-
-    const responseRate = totalApplied > 0 ? Math.round((totalResponded / totalApplied) * 100) : 0;
-
-    return { appliedThisWeek, interviewsActive, offers, responseRate };
-  }, [jobs, states, now]);
-
-  return (
-    <Card>
-      <SectionTitle>Weekly Progress</SectionTitle>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <StatChip
-          label="Applied this week"
-          value={stats.appliedThisWeek}
-          tone="green"
-        />
-        <StatChip
-          label="Active interviews"
-          value={stats.interviewsActive}
-          tone="amber"
-          sub="Interview + HR"
-        />
-        <StatChip
-          label="Offers"
-          value={stats.offers}
-          tone={stats.offers > 0 ? "green" : "neutral"}
-        />
-        <StatChip
-          label="Response rate"
-          value={`${stats.responseRate}%`}
-          sub="responded ÷ applied"
-          tone={stats.responseRate >= 20 ? "green" : stats.responseRate >= 10 ? "amber" : "neutral"}
-        />
-      </div>
-    </Card>
-  );
-}
-
 // ── Section 6: Market Pulse ───────────────────────────────────────────────
 
 function MarketPulse() {
@@ -730,15 +358,16 @@ function MarketPulse() {
     const growingSkills = [...recentCount.entries()]
       .map(([skill, recent]) => {
         const prior = priorCount.get(skill) ?? 0;
-        const growth = prior === 0 ? recent : (recent - prior) / prior;
+        // From zero there is no percentage; such a skill is simply new.
+        const growth = prior === 0 ? null : (recent - prior) / prior;
         return { skill, growth, recent };
       })
-      .filter((s) => s.recent >= 2)
-      .sort((a, b) => b.growth - a.growth)
+      .filter((s) => s.recent >= 2 && (s.growth === null || s.growth > 0))
+      .sort((a, b) => (b.growth ?? 0) - (a.growth ?? 0) || b.recent - a.recent)
       .slice(0, 6)
       .map(({ skill, growth }) => ({
         skill,
-        growthPct: Math.round(growth * 100),
+        label: growth === null ? "new" : `+${Math.round(growth * 100)}%`,
       }));
 
     const missingMap = new Map<string, number>();
@@ -791,15 +420,13 @@ function MarketPulse() {
               Fastest growing (7d)
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {growingSkills.map(({ skill, growthPct }) => (
+              {growingSkills.map(({ skill, label }) => (
                 <div
                   key={skill}
                   className="flex items-center gap-1 rounded border border-sky-800/40 bg-sky-950/20 px-2 py-0.5 font-mono text-[9.5px]"
                 >
                   <span className="text-sky-400">{skill}</span>
-                  {growthPct > 0 && (
-                    <span className="text-[9px] text-sky-400/60 tabular-nums">+{growthPct}%</span>
-                  )}
+                  <span className="text-[9px] text-sky-400/60 tabular-nums">{label}</span>
                 </div>
               ))}
             </div>
@@ -840,13 +467,13 @@ function PageHeader() {
   const { jobs, states } = useJobs();
 
   const { inbox, pipeline, today: todayApps } = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const today = new Date().toDateString();
     let inbox = 0, pipeline = 0, todayApps = 0;
     for (const job of jobs) {
       const s = states[job.id];
       if (!s?.hidden && !s?.stage) inbox++;
       if (s?.stage && s.stage !== "Rejected") pipeline++;
-      if (s?.appliedAt?.slice(0, 10) === todayStr) todayApps++;
+      if (s?.appliedAt && new Date(s.appliedAt).toDateString() === today) todayApps++;
     }
     return { inbox, pipeline, today: todayApps };
   }, [jobs, states]);
@@ -894,16 +521,16 @@ export function TodayShell() {
         <ApplyTodaySection />
       </div>
 
-      {/* Secondary row: Follow-ups | Attention | Interviews */}
+      {/* Secondary row: Reminders | Attention | Interviews */}
       <div className="mb-4 grid gap-4 lg:grid-cols-3">
-        <FollowUpSection />
+        <RemindersSection />
         <AttentionSection />
         <InterviewsSection />
       </div>
 
-      {/* Tertiary row: Weekly Progress | Market Pulse */}
+      {/* Tertiary row: Weekly Review | Market Pulse */}
       <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
-        <WeeklyProgress />
+        <WeeklyReviewSection />
         <MarketPulse />
       </div>
     </div>

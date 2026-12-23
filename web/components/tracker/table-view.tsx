@@ -82,7 +82,7 @@ export function TableView({ stageFilter }: { stageFilter: Stage | "all" }) {
         cmp = (a.state.resumeVersion ?? "").localeCompare(b.state.resumeVersion ?? "");
         break;
       case "match":
-        cmp = a.job.matchScore - b.job.matchScore;
+        cmp = (a.job.matchScore ?? -1) - (b.job.matchScore ?? -1);
         break;
       case "days":
         cmp = daysSince(a.state.appliedAt) - daysSince(b.state.appliedAt);

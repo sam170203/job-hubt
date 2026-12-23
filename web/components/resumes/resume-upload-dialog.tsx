@@ -6,6 +6,8 @@ import { Upload, FileText, X, Loader2 } from "lucide-react";
 import { uploadResume } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 
+const MAX_BYTES = 10 * 1024 * 1024; // the API has the same limit
+
 export function ResumeUploadDialog({
   open,
   onOpenChange,
@@ -24,27 +26,28 @@ export function ResumeUploadDialog({
   const [error, setError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setDragOver(false);
-    const f = e.dataTransfer.files[0];
-    if (f && f.type === "application/pdf") {
-      setFile(f);
-      setName(f.name.replace(/\.pdf$/i, ""));
-      setError("");
-    } else {
-      setError("Only PDF files accepted");
-    }
+  const pick = useCallback((f: File | undefined) => {
+    if (!f) return;
+    if (f.type !== "application/pdf") return setError("Only PDF files are accepted.");
+    if (f.size > MAX_BYTES) return setError("This file is larger than 10 MB.");
+    setFile(f);
+    setName(f.name.replace(/\.pdf$/i, ""));
+    setError("");
   }, []);
 
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (f) {
-      setFile(f);
-      setName(f.name.replace(/\.pdf$/i, ""));
-      setError("");
-    }
-  }, []);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragOver(false);
+      pick(e.dataTransfer.files[0]);
+    },
+    [pick],
+  );
+
+  const handleFileSelect = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => pick(e.target.files?.[0]),
+    [pick],
+  );
 
   const handleUpload = useCallback(async () => {
     if (!file) return;

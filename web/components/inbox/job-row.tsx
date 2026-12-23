@@ -19,7 +19,7 @@ export function JobRow({
   index: number;
   focused: boolean;
   onClick: () => void;
-  bestResumeScore?: number;
+  bestResumeScore?: number | null;
 }) {
   const stage = state?.stage ?? null;
   const isApplied = !!(stage && stage !== "Interested");
@@ -69,7 +69,7 @@ export function JobRow({
                   : ""
             }
           >
-            {job.workMode}
+            {job.workMode ?? "mode unknown"}
           </span>
           <span>·</span>
           <TimeAgo iso={job.postedAt} />
@@ -78,7 +78,7 @@ export function JobRow({
 
       <div className="flex shrink-0 items-center gap-1.5">
         <FreshnessBadge discoveredAt={job.discoveredAt} />
-        {bestResumeScore !== undefined && (
+        {bestResumeScore != null && (
           <span
             className={cn(
               "font-mono text-[9px]",
@@ -94,6 +94,8 @@ export function JobRow({
         )}
         {isApplied ? (
           <span className="font-mono text-[9px] text-[var(--acc)]/70">applied</span>
+        ) : state?.snoozedUntil ? (
+          <span className="font-mono text-[9px] text-[var(--amber)]/70">snoozed</span>
         ) : isSaved ? (
           <span className="font-mono text-[9px] text-[var(--cyan)]/70">saved</span>
         ) : null}

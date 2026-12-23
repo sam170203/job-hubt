@@ -46,9 +46,9 @@ export function HeroShell() {
 
       <div className="font-mono text-[10.5px] uppercase tracking-[0.20em] text-[var(--text-mute)]">
         <span className="text-[var(--acc)]">$</span> jobos
-        <span className="text-[var(--text-dim)]">@localhost</span>
+        <span className="text-[var(--text-dim)]">@{window.location.hostname}</span>
         <span className="text-[var(--text-mute)]"> · </span>
-        <span className="text-[var(--text-dim)]">v0.1.0</span>
+        <span className="text-[var(--text-dim)]">v1.0.0</span>
         {today ? (
           <>
             <span className="text-[var(--text-mute)]"> · </span>

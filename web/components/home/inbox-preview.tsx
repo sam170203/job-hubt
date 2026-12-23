@@ -26,7 +26,7 @@ export function InboxPreview() {
               <span className="text-[var(--text)]">{j.title}</span>
             </div>
             <div className="truncate font-mono text-[10px] text-[var(--text-mute)]">
-              {j.location} · {j.workMode} · {j.skills.slice(0, 4).join(", ")}
+              {[j.location, j.workMode, j.skills.slice(0, 4).join(", ")].filter(Boolean).join(" · ")}
             </div>
           </div>
           <ArrowRight
@@ -37,7 +37,7 @@ export function InboxPreview() {
       ))}
       {top.length === 0 && (
         <div className="rounded-[3px] border border-dashed border-[var(--border)] px-3 py-6 text-center text-[10.5px] text-[var(--text-mute)]">
-          inbox empty — saved or applied to all visible jobs
+          inbox empty
         </div>
       )}
     </div>

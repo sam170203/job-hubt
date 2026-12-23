@@ -13,7 +13,10 @@ import type { Job, Resume, ResumeMatch } from "@/lib/types";
 import { rankResumesForJob } from "@/lib/resume-scoring";
 import { cn } from "@/lib/utils";
 
-function ScoreBar({ value }: { value: number }) {
+function ScoreBar({ value }: { value: number | null }) {
+  if (value === null) {
+    return <span className="font-mono text-[10px] text-[var(--text-mute)]">no skills listed for this job</span>;
+  }
   return (
     <div className="flex items-center gap-2">
       <div className="h-[3px] w-16 rounded-full bg-[var(--bg-2)]">

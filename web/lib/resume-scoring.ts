@@ -18,11 +18,11 @@ function tokenize(text: string): Set<string> {
   );
 }
 
-function computeAtsScore(resumeText: string | null, jdText: string): number {
-  if (!resumeText || !jdText) return 50;
+function computeAtsScore(resumeText: string | null, jdText: string): number | null {
+  if (!resumeText || !jdText) return null;
   const jdTokens = tokenize(jdText);
   const resumeTokens = tokenize(resumeText);
-  if (jdTokens.size === 0) return 50;
+  if (jdTokens.size === 0) return null;
   const matched = [...jdTokens].filter((t) => resumeTokens.has(t));
   return Math.round((matched.length / jdTokens.size) * 100);
 }
@@ -36,7 +36,7 @@ export function scoreResumeAgainstJob(resume: Resume, job: Job): ResumeMatch {
   const score =
     jobSkills.length > 0
       ? Math.round((matchedSkills.length / jobSkills.length) * 100)
-      : 50;
+      : null;
 
   const atsScore = computeAtsScore(resume.extractedText, job.jdExcerpt);
 
@@ -58,7 +58,7 @@ export function scoreResumeAgainstJob(resume: Resume, job: Job): ResumeMatch {
 export function rankResumesForJob(resumes: Resume[], job: Job): ResumeMatch[] {
   return resumes
     .map((r) => scoreResumeAgainstJob(r, job))
-    .sort((a, b) => b.score - a.score || b.atsScore - a.atsScore);
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.atsScore ?? -1) - (a.atsScore ?? -1));
 }
 
 export function getBestMatch(resumes: Resume[], job: Job): ResumeMatch | null {

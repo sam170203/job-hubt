@@ -83,7 +83,7 @@ def can_send() -> tuple[bool, str | None]:
     """Cheap local check for the UI: is a send token present?"""
     if send_token_path().exists():
         return True, None
-    return False, "Run: uv run python scripts/setup_gmail.py --send"
+    return False, "Connect Gmail on the server with: python scripts/setup_gmail.py --send."
 
 
 def _encode(to: str | None, subject: str, body: str, cc: str | None) -> str:

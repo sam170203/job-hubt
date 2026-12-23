@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Terminal, Inbox, Kanban, Command, CalendarDays, FileText, GraduationCap } from "lucide-react";
+import { Terminal, Inbox, Kanban, Command, CalendarDays, FileText, GraduationCap, LogOut } from "lucide-react";
+import { useSignOut } from "@/components/auth/auth-gate";
 import { useCommandPalette } from "@/components/palette/palette-store";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +19,7 @@ const NAV = [
 export function TopNav() {
   const path = usePathname();
   const open = useCommandPalette((s) => s.open);
+  const signOut = useSignOut();
 
   return (
     <div className="border-b border-[var(--border)] bg-[var(--bg)]/60 backdrop-blur">
@@ -79,6 +81,14 @@ export function TopNav() {
             <kbd className="term-kbd">⌘</kbd>
             <kbd className="term-kbd">K</kbd>
           </span>
+        </button>
+        <button
+          onClick={signOut}
+          title="Sign out"
+          aria-label="Sign out"
+          className="flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--text-mute)] hover:bg-[var(--bg-1)] hover:text-[var(--text)]"
+        >
+          <LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />
         </button>
       </div>
     </div>

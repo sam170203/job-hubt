@@ -10,6 +10,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useCommandPalette, commandPalette } from "./palette-store";
+import { useSignOut } from "@/components/auth/auth-gate";
 import { useJobs } from "@/lib/jobs-context";
 import {
   Inbox,
@@ -20,20 +21,27 @@ import {
   Bookmark,
   EyeOff,
   RotateCw,
-  Sparkles,
+  LogOut,
+  CalendarDays,
+  FileText,
+  GraduationCap,
 } from "lucide-react";
 
 const PAGES = [
   { kind: "page", id: "home", label: "goto home", path: "/", glyph: "~", icon: Terminal },
   { kind: "page", id: "inbox", label: "goto inbox", path: "/inbox", glyph: "~/inbox", icon: Inbox },
   { kind: "page", id: "tracker", label: "goto tracker", path: "/tracker", glyph: "~/tracker", icon: Kanban },
+  { kind: "page", id: "day", label: "goto today", path: "/today", glyph: "~/today", icon: CalendarDays },
+  { kind: "page", id: "resumes", label: "goto resumes", path: "/resumes", glyph: "~/resumes", icon: FileText },
+  { kind: "page", id: "skills", label: "goto skills", path: "/skills", glyph: "~/skills", icon: GraduationCap },
 ];
 
 export function CommandPalette() {
   const isOpen = useCommandPalette((s) => s.get().isOpen);
   const router = useRouter();
   const [search, setSearch] = useState("");
-  const { jobs, states, saveJob, markApplied, rejectJob, reseed } = useJobs();
+  const signOut = useSignOut();
+  const { jobs, states, saveJob, markApplied, rejectJob, triggerSync } = useJobs();
 
   // global hotkey listener
   useEffect(() => {
@@ -50,9 +58,8 @@ export function CommandPalette() {
       if (e.key === "g") {
         const onSecond = (e2: KeyboardEvent) => {
           window.removeEventListener("keydown", onSecond);
-          if (e2.key === "i") router.push("/inbox");
-          else if (e2.key === "t") router.push("/tracker");
-          else if (e2.key === "h") router.push("/");
+          const page = PAGES.find((p) => p.id[0] === e2.key);
+          if (page) router.push(page.path);
         };
         window.addEventListener("keydown", onSecond, { once: true });
         setTimeout(() => window.removeEventListener("keydown", onSecond), 1200);
@@ -138,32 +145,21 @@ export function CommandPalette() {
             {/* system actions */}
             <Group label="system" hint="action">
               <Item
-                value="reseed reset demo data"
+                value="refresh reload jobs"
                 onSelect={() => {
-                  reseed();
+                  triggerSync();
                   close();
                 }}
                 leading={<RotateCw className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                meta="local"
               >
-                <span className="text-[var(--text)]">reset demo data</span>
-                <span className="ml-1 text-[var(--text-mute)]">
-                  clears localStorage
-                </span>
+                <span className="text-[var(--text)]">refresh jobs</span>
               </Item>
               <Item
-                value="ai insights"
-                onSelect={() => {
-                  goto("/");
-                }}
-                leading={<Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                meta="phase-3"
-                disabled
+                value="sign out log out"
+                onSelect={signOut}
+                leading={<LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />}
               >
-                <span className="text-[var(--text-dim)]">ai insights</span>
-                <span className="ml-1 text-[var(--text-mute)]">
-                  (not in phase 1)
-                </span>
+                <span className="text-[var(--text)]">sign out</span>
               </Item>
             </Group>
 
@@ -179,10 +175,10 @@ export function CommandPalette() {
                   }}
                   leading={
                     <span className="text-[10px] text-[var(--acc)]/70">
-                      {String(Math.round(j.matchScore * 100)).padStart(2, "0")}
+                      {j.matchScore === null ? "—" : String(Math.round(j.matchScore * 100)).padStart(2, "0")}
                     </span>
                   }
-                  meta={j.workMode}
+                  meta={j.workMode ?? undefined}
                   hover={
                     <div className="flex items-center gap-1">
                       <ChipAction
@@ -217,7 +213,7 @@ export function CommandPalette() {
                         label="url"
                         onClick={(e) => {
                           e.stopPropagation();
-                          window.open(j.url, "_blank");
+                          window.open(j.url, "_blank", "noopener,noreferrer");
                         }}
                       />
                     </div>

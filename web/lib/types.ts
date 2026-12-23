@@ -1,4 +1,4 @@
-export type WorkMode = "remote" | "hybrid" | "onsite";
+export type WorkMode = "remote" | "hybrid" | "onsite" | "unknown";
 export type CompanyTier = "startup" | "scaleup" | "mnc";
 export type Source = "greenhouse" | "lever" | "wellfound" | "x" | "gmail" | "hn";
 
@@ -26,18 +26,18 @@ export interface Job {
   company: string;
   title: string;
   location: string;
-  country: string;
+  country: string | null;
   salary: string | null;
-  workMode: WorkMode;
-  tier: CompanyTier;
-  matchScore: number; // 0..1
+  workMode: WorkMode | null;
+  tier: CompanyTier | null;
+  matchScore: number | null; // 0..1, null until scored
   skills: string[];
   postedAt: string; // ISO
   source: Source;
   url: string;
   jdExcerpt: string;
   tagline: string;
-  discoveredAt?: string; // ISO — set by ingestion pipeline; undefined for seeds
+  discoveredAt?: string; // ISO
 }
 
 export type RejectionCategory = typeof REJECTION_REASONS[number]["value"];
@@ -49,6 +49,7 @@ export interface OutcomeRound {
   selfRating: number; // 0 = unset, 1-5
   outcome: "pending" | "passed" | "failed";
   recordedAt: string;
+  scheduledAt?: string | null; // ISO
 }
 
 export interface OutcomeData {
@@ -61,6 +62,7 @@ export interface OutcomeData {
   offerEquity: string;
   offerEquityType: string;
   offerDecision: "accepted" | "declined" | null;
+  offerDeadline: string | null; // ISO
 }
 
 export const EMPTY_OUTCOME: OutcomeData = {
@@ -73,6 +75,7 @@ export const EMPTY_OUTCOME: OutcomeData = {
   offerEquity: "",
   offerEquityType: "",
   offerDecision: null,
+  offerDeadline: null,
 };
 
 export interface JobState {
@@ -84,22 +87,65 @@ export interface JobState {
   resumeVersion: string | null;
   resumeId: string | null;
   outcome: OutcomeData | null;
+  snoozedUntil: string | null;
 }
 
 export interface ActivityEvent {
-  id: string;
+  id: number;
   ts: string;
-  kind:
-    | "applied"
-    | "saved"
-    | "rejected"
-    | "stage_changed"
-    | "reply_received"
-    | "interview_scheduled";
+  kind: string;
   jobId: string;
-  fromStage?: Stage | null;
-  toStage?: Stage | null;
-  label: string;
+  company: string;
+  title: string;
+  fromStage: Stage | null;
+  toStage: Stage | null;
+}
+
+export type DraftKind = "follow_up_1" | "follow_up_2" | "scheduling" | "outreach";
+
+export interface Reminder {
+  id: number;
+  jobId: string;
+  company: string;
+  title: string;
+  kind: string;
+  note: string;
+  dueAt: string;
+  snoozedUntil: string | null;
+  status: string;
+}
+
+export interface Draft {
+  id: number;
+  jobId: string;
+  company: string;
+  title: string;
+  kind: DraftKind;
+  recipient: string | null;
+  subject: string;
+  body: string;
+  status: "draft" | "sending" | "sent" | "failed" | "unknown";
+  error: string | null;
+  updatedAt: string;
+  sentAt: string | null;
+}
+
+export interface WeeklyReview {
+  weekStart: string; // YYYY-MM-DD, a Monday
+  weekEnd: string;
+  saved: number;
+  applied: number;
+  skipped: number;
+  responses: number;
+  interviews: number;
+  offers: number;
+  rejections: number;
+  followUpsSent: number;
+  remindersDone: number;
+  appliedByDay: number[]; // Monday first
+  resumes: { resumeId: string; name: string; applied: number }[];
+  appliedTotal: number;
+  respondedTotal: number;
 }
 
 export const STAGE_META: Record<
@@ -114,50 +160,6 @@ export const STAGE_META: Record<
   Offer: { color: "acc", glyph: "★", description: "Offer received" },
   Rejected: { color: "red", glyph: "×", description: "Closed out" },
 };
-
-export interface RejectionDetail {
-  id: number;
-  applicationId: number;
-  stage: string;
-  reasonCategory: string | null;
-  reasonRaw: string | null;
-  feedbackText: string | null;
-  ghosted: boolean;
-  createdAt: string;
-}
-
-export interface InterviewRound {
-  id: number;
-  applicationId: number;
-  roundNumber: number;
-  roundType: string | null;
-  scheduledAt: string | null;
-  durationMinutes: number | null;
-  interviewers: string | null;
-  topicsCovered: string | null;
-  prepTimeMinutes: number | null;
-  selfRating: number | null;
-  outcome: string | null;
-  notes: string | null;
-  createdAt: string;
-}
-
-export interface Offer {
-  id: number;
-  applicationId: number;
-  salaryBase: number | null;
-  salaryBonus: number | null;
-  equityValue: number | null;
-  equityType: string | null;
-  signingBonus: number | null;
-  benefitsNotes: string | null;
-  deadline: string | null;
-  decision: string | null;
-  decisionReason: string | null;
-  counterAttempted: boolean;
-  counterResult: string | null;
-  createdAt: string;
-}
 
 export interface Resume {
   id: string;
@@ -186,8 +188,8 @@ export interface TrackedSkill {
 export interface ResumeMatch {
   resumeId: string;
   resumeName: string;
-  score: number;       // 0–100, skills overlap
-  atsScore: number;    // 0–100, keyword density
+  score: number | null; // 0–100, skills overlap; null if the job lists no skills
+  atsScore: number | null; // 0–100, keyword density; null if there is no text
   matchedSkills: string[];
   missingSkills: string[];
   totalJobSkills: number;

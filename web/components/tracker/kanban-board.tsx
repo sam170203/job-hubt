@@ -53,7 +53,7 @@ export function KanbanBoard({ stageFilter }: { stageFilter: Stage | "all" }) {
     setActiveId(String(e.active.id));
   }
 
-  function handleDragEnd(e: DragEndEvent) {
+  async function handleDragEnd(e: DragEndEvent) {
     setActiveId(null);
     const { active, over } = e;
     if (!over) return;
@@ -65,18 +65,10 @@ export function KanbanBoard({ stageFilter }: { stageFilter: Stage | "all" }) {
     if (!toStage) return;
     if (fromStage === toStage && activeIdStr === overIdStr) return;
 
-    const targetCards = byStage[toStage];
-    let newPosition: number | undefined;
-
-    if (overIdStr === `col:${toStage}`) {
-      newPosition = (targetCards.length + 1) * 1.0;
-    } else {
-      const overIdx = targetCards.findIndex((j) => j.id === overIdStr);
-      if (overIdx >= 0) newPosition = overIdx + 1;
-    }
-
-    moveCardToStage(activeIdStr, toStage, newPosition);
-    if (fromStage !== toStage) {
+    // Dropped on a card: take its place. Dropped on the column: go to the end.
+    const overIdx = byStage[toStage].findIndex((j) => j.id === overIdStr);
+    const saved = await moveCardToStage(activeIdStr, toStage, overIdx >= 0 ? overIdx : undefined);
+    if (saved && fromStage !== toStage) {
       const job = jobs.find((j) => j.id === activeIdStr);
       if (job) toast.success(`${job.company} → ${toStage}`);
     }

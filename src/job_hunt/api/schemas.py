@@ -331,6 +331,17 @@ class ReminderResponse(BaseModel):
     status: str
 
 
+class ActivityResponse(BaseModel):
+    id: int
+    ts: str
+    kind: str
+    jobId: str
+    company: str
+    title: str
+    fromStage: str | None
+    toStage: str | None
+
+
 class CreateReminderRequest(BaseModel):
     jobId: str
     dueAt: UtcDatetime

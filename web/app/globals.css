@@ -52,7 +52,6 @@
   --accent: var(--bg-2);
   --accent-foreground: var(--acc);
   --destructive: var(--red);
-  --border: var(--border);
   --input: var(--border-bright);
   --ring: var(--acc);
   --chart-1: var(--acc);
@@ -86,7 +85,6 @@
   --accent: var(--bg-2);
   --accent-foreground: var(--acc);
   --destructive: var(--red);
-  --border: var(--border);
   --input: var(--border-bright);
   --ring: var(--acc);
   --sidebar: var(--bg-1);

@@ -5,10 +5,25 @@ export function MatchScore({
   size = "md",
   className,
 }: {
-  value: number;
+  value: number | null;
   size?: "sm" | "md";
   className?: string;
 }) {
+  if (value === null) {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-bright)] font-mono text-[var(--text-mute)]",
+          size === "sm" ? "h-5 px-1.5 text-[10.5px]" : "h-6 px-2 text-[11.5px]",
+          className,
+        )}
+        title="Not scored yet"
+      >
+        <span className="opacity-70">match</span>—
+      </span>
+    );
+  }
+
   const pct = Math.round(value * 100);
   const tone =
     value >= 0.85 ? "high" : value >= 0.7 ? "mid" : "low";
