@@ -29,7 +29,9 @@ def due_application():
     init_db()
     now = datetime.utcnow()
     with session_scope() as s:
-        job = Job(source="t", company="Acme", title="SWE", url="u", scraped_at=now, status="applied")
+        job = Job(
+            source="t", company="Acme", title="SWE", url="u", scraped_at=now, status="applied"
+        )
         s.add(job)
         s.flush()
         app = Application(job_id=job.id, applied_at=now - timedelta(days=8))
@@ -96,7 +98,9 @@ def test_robot_senders_are_never_suggested():
         job = Job(source="t", company="Acme", title="SWE", url="u", scraped_at=now)
         s.add(job)
         s.flush()
-        s.add(GmailMessage(msg_id="1", from_addr="Jobs <jobs-noreply@board.com>", job_id_match=job.id))
+        s.add(
+            GmailMessage(msg_id="1", from_addr="Jobs <jobs-noreply@board.com>", job_id_match=job.id)
+        )
         s.flush()
         assert resolve_recruiter_email(s, job.id, "Acme") == (None, None)
         s.add(GmailMessage(msg_id="2", from_addr="Ana <ana@acme.io>", job_id_match=job.id))

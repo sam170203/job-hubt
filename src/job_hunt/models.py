@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid as _uuid
 from datetime import datetime
 from typing import Any
 
@@ -17,8 +18,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-import uuid as _uuid
-
 
 class Base(DeclarativeBase):
     pass
@@ -27,7 +26,9 @@ class Base(DeclarativeBase):
 class Resume(Base):
     __tablename__ = "resumes"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(_uuid.uuid4()))
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(_uuid.uuid4())
+    )
     filename_original: Mapped[str] = mapped_column(String(255), nullable=False)
     filename_stored: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -88,6 +89,9 @@ class Application(Base):
     tags: Mapped[str | None] = mapped_column(Text)
     followup_sent_at: Mapped[datetime | None] = mapped_column(DateTime)
     days_to_reply: Mapped[int | None] = mapped_column(Integer)
+    stage: Mapped[str | None] = mapped_column(String(32))
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    position: Mapped[int | None] = mapped_column(Integer, default=1)
 
     job: Mapped[Job] = relationship(back_populates="applications")
     events: Mapped[list[Event]] = relationship(back_populates="application")
@@ -180,7 +184,9 @@ class TrackerState(Base):
     saved_at: Mapped[datetime | None] = mapped_column(DateTime)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime)
     resume_version: Mapped[str | None] = mapped_column(String(64))
-    resume_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("resumes.id"), nullable=True)
+    resume_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("resumes.id"), nullable=True
+    )
     hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     outcome_data: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

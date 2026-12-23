@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
+import signal
 import sys
+import threading
 
 from sqlalchemy import text
 
 from job_hunt.db import init_db, session_scope
+from job_hunt.observability import configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -64,15 +68,30 @@ def main() -> None:
     agent_parser.add_argument("--dry-run", action="store_true",
                               help="Draft and preview without sending")
 
+    scrape_parser = sub.add_parser(
+        "scrape", help="Find new jobs and add them to the website's inbox"
+    )
+    scrape_parser.add_argument("--source", nargs="*", help="Sources to run (default: all)")
+    scrape_parser.add_argument(
+        "--every-hours", type=float, help="Keep running and repeat on this interval"
+    )
+
+    sub.add_parser("set-password", help="Set the website password (signs everyone out)")
+
     args = parser.parse_args()
 
     if args.command is None:
         parser.print_help()
         sys.exit(0)
 
+    configure_logging()
     init_db()
 
-    if args.command == "ingest":
+    if args.command == "scrape":
+        sys.exit(_cmd_scrape(args))
+    elif args.command == "set-password":
+        sys.exit(_cmd_set_password())
+    elif args.command == "ingest":
         _cmd_ingest(args)
     elif args.command == "discover":
         _cmd_discover(args)
@@ -88,6 +107,50 @@ def main() -> None:
         _cmd_ghost(args)
     elif args.command == "agent":
         _cmd_agent(args)
+
+
+def _cmd_scrape(args: argparse.Namespace) -> int:
+    from job_hunt.scrapers import runner
+
+    unknown = set(args.source or []) - set(runner.SCRAPERS)
+    if unknown:
+        known = ", ".join(runner.SCRAPERS)
+        print(f"Unknown source: {', '.join(sorted(unknown))}. Known: {known}", file=sys.stderr)
+        return 2
+    if args.every_hours is not None:
+        if args.every_hours < 1:
+            print("--every-hours must be at least 1, to be polite to the sites.", file=sys.stderr)
+            return 2
+        stop = threading.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
+        runner.run_forever(args.every_hours, stop)
+        return 0
+
+    report = runner.run_all(args.source)
+    for name, count in report.scraped.items():
+        print(f"[{name}] found={count}")
+    for name, error in report.failed.items():
+        print(f"[{name}] FAILED {error}")
+    print(f"New jobs: {report.pipeline.promoted}, duplicates: {report.pipeline.duplicates}")
+    return 0 if report.ok else 1
+
+
+def _cmd_set_password() -> int:
+    from job_hunt.auth.service import set_password
+
+    first = getpass.getpass("New password: ")
+    if first != getpass.getpass("Repeat it: "):
+        print("The passwords do not match.", file=sys.stderr)
+        return 1
+    try:
+        with session_scope() as s:
+            set_password(s, first)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print("Password set. Everyone has been signed out.")
+    return 0
 
 
 def _cmd_ingest(args: argparse.Namespace) -> None:

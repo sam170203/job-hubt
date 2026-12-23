@@ -12,6 +12,7 @@ model provider is ever called.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from typing import Literal
 
 from job_hunt.intelligence.match_engine import match_resume_to_job
 from job_hunt.models import Job, Resume, TrackerState
+from job_hunt.tracker.stages import APPLIED_OR_LATER
 
 Decision = Literal["apply", "consider", "skip"]
 
@@ -31,7 +33,7 @@ FRESH_MAX_DAYS = 60
 CRITICAL_MENTIONS = 3
 
 #: Tracker stages that mean the job is no longer worth acting on today.
-INACTIVE_STAGES = {"Applied", "Interviewing", "Offer", "Rejected"}
+INACTIVE_STAGES = APPLIED_OR_LATER | {"Interviewing"}  # legacy spelling
 
 STRONG_MATCH = 0.80
 GOOD_MATCH = 0.60
@@ -93,7 +95,7 @@ def _penalized(job: Job, tracker_state: TrackerState | None) -> bool:
 
 def recommend_job(
     job: Job,
-    resumes: list[Resume],
+    resumes: Sequence[Resume],
     tracker_state: TrackerState | None,
     now: datetime,
 ) -> Recommendation:

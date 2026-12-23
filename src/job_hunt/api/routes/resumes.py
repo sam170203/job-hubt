@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections import Counter
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from job_hunt.api.deps import get_db
 from job_hunt.api.schemas import (
+    JdSkill,
     ResumeKeywordCount,
     ResumeMatchRequest,
     ResumeMatchResponse,
@@ -28,22 +30,102 @@ from job_hunt.models import Job, Resume
 from job_hunt.settings import get_data_dir
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
 
 ROLE_SIGNALS: list[tuple[str, list[str]]] = [
-    ("GenAI", ["generative ai", "llm", "langchain", "rag", "openai", "anthropic", "gpt", "diffusers", "langsmith"]),
-    ("ML", ["machine learning", "pytorch", "tensorflow", "jax", "mlops", "mlflow", "model training", "deep learning", "neural"]),
-    ("Data", ["data pipeline", "spark", "airflow", "dbt", "data engineer", "data warehouse", "bigquery", "snowflake"]),
-    ("Fullstack", ["react", "vue", "svelte", "next.js", "frontend", "full stack", "fullstack", "full-stack"]),
+    (
+        "GenAI",
+        [
+            "generative ai",
+            "llm",
+            "langchain",
+            "rag",
+            "openai",
+            "anthropic",
+            "gpt",
+            "diffusers",
+            "langsmith",
+        ],
+    ),
+    (
+        "ML",
+        [
+            "machine learning",
+            "pytorch",
+            "tensorflow",
+            "jax",
+            "mlops",
+            "mlflow",
+            "model training",
+            "deep learning",
+            "neural",
+        ],
+    ),
+    (
+        "Data",
+        [
+            "data pipeline",
+            "spark",
+            "airflow",
+            "dbt",
+            "data engineer",
+            "data warehouse",
+            "bigquery",
+            "snowflake",
+        ],
+    ),
+    (
+        "Fullstack",
+        ["react", "vue", "svelte", "next.js", "frontend", "full stack", "fullstack", "full-stack"],
+    ),
 ]
 
 _STOPWORDS: set[str] = {
-    "the", "and", "for", "with", "that", "this", "are", "was", "you", "your",
-    "our", "will", "have", "has", "been", "from", "they", "their", "what",
-    "about", "not", "but", "can", "all", "more", "also", "its", "how", "who",
-    "any", "some", "into", "than", "when", "would", "should", "could", "may",
-    "other", "over", "such", "well", "just",
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "are",
+    "was",
+    "you",
+    "your",
+    "our",
+    "will",
+    "have",
+    "has",
+    "been",
+    "from",
+    "they",
+    "their",
+    "what",
+    "about",
+    "not",
+    "but",
+    "can",
+    "all",
+    "more",
+    "also",
+    "its",
+    "how",
+    "who",
+    "any",
+    "some",
+    "into",
+    "than",
+    "when",
+    "would",
+    "should",
+    "could",
+    "may",
+    "other",
+    "over",
+    "such",
+    "well",
+    "just",
 }
 
 
@@ -63,11 +145,14 @@ def _derive_role_profile(text: str) -> str:
 
 def _extract_text(data: bytes) -> str:
     try:
-        import pdfplumber
         import io
+
+        import pdfplumber
+
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             return "\n".join(page.extract_text() or "" for page in pdf.pages)
     except Exception:
+        log.warning("Could not read text from the PDF", exc_info=True)
         return ""
 
 
@@ -107,13 +192,11 @@ async def upload_resume(
     tags: str = Form(default=""),
     db: Session = Depends(get_db),
 ) -> ResumeResponse:
-    if file.content_type not in ("application/pdf", "application/octet-stream"):
-        if not (file.filename or "").lower().endswith(".pdf"):
-            raise HTTPException(status_code=422, detail="Only PDF files are accepted")
-
     data = await file.read()
     if len(data) > MAX_PDF_BYTES:
         raise HTTPException(status_code=422, detail="File exceeds 10 MB limit")
+    if b"%PDF-" not in data[:1024]:
+        raise HTTPException(status_code=422, detail="Only PDF files are accepted")
 
     resume_id = str(uuid.uuid4())
     stored_name = f"{resume_id}.pdf"
@@ -145,9 +228,13 @@ async def upload_resume(
 
 @router.get("/api/resumes", response_model=list[ResumeResponse])
 def list_resumes(db: Session = Depends(get_db)) -> list[ResumeResponse]:
-    rows = db.execute(
-        select(Resume).where(Resume.is_active == True).order_by(Resume.uploaded_at.desc())  # noqa: E712
-    ).scalars().all()
+    rows = (
+        db.execute(
+            select(Resume).where(Resume.is_active == True).order_by(Resume.uploaded_at.desc())  # noqa: E712
+        )
+        .scalars()
+        .all()
+    )
     return [_to_response(r) for r in rows]
 
 
@@ -243,11 +330,13 @@ def match_resume(
     if resume is None:
         raise HTTPException(status_code=404, detail="Resume not found")
 
-    job = db.execute(select(Job).where(Job.id == body.jobId)).scalar_one_or_none()
-    jd_text = body.jdText or (job.jd_text if job else "")
-
-    # Convert jdSkills from list of dicts to SkillEntry-like dicts
-    jd_skills = [{"name": s["name"], "importance": s.get("importance", 0.5)} for s in body.jdSkills]
+    # Ids look like "db:12"; other ids belong to jobs we do not store.
+    job_id = body.jobId.removeprefix("db:")
+    job = db.get(Job, int(job_id)) if job_id.isdecimal() else None
+    jd_text = body.jdText or (job.jd_text if job else None) or ""
+    jd_skills = body.jdSkills or [
+        JdSkill(name=name) for name in (job.tech_tags if job else None) or []
+    ]
 
     result = match_resume_to_job(
         resume_skills=resume.extracted_skills or [],

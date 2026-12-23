@@ -29,3 +29,39 @@ def _isolated_environment(tmp_path_factory, monkeypatch):
 def tmp_data_dir(_isolated_environment) -> Path:
     """The per-test data directory."""
     return _isolated_environment
+
+
+@pytest.fixture
+def api():
+    """The real app on a real, empty database. No overrides."""
+    from fastapi.testclient import TestClient
+
+    from job_hunt.api.app import app
+
+    # raise_server_exceptions=False: see the 500 body a browser would see.
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client
+
+
+@pytest.fixture
+def make_job(api):
+    """Insert a job and return its ``db:<id>``."""
+    from job_hunt.clock import utcnow
+    from job_hunt.db import session_scope
+    from job_hunt.models import Job
+
+    def _make(company: str = "Acme", title: str = "Engineer", **fields) -> str:
+        with session_scope() as s:
+            job = Job(
+                source="test",
+                company=company,
+                title=title,
+                url=f"https://example.com/{company}",
+                scraped_at=utcnow(),
+                **fields,
+            )
+            s.add(job)
+            s.flush()
+            return f"db:{job.id}"
+
+    return _make

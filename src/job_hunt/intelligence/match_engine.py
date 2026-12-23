@@ -1,13 +1,12 @@
-"""Resume-Job matching engine implementing the algorithm from docs/superpowers/intelligence/resume_match_algorithm.md."""
+"""Resume-Job matching engine (deterministic, no model calls)."""
 
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
-
 
 # ── Types ────────────────────────────────────────────────────────────────────
 
@@ -55,7 +54,9 @@ MIN_MENTIONS = [
 ]
 
 SENIORITY_LEVELS = ["junior", "mid", "senior", "staff", "principal"]
-SENIORITY_SCORES = {level: i / (len(SENIORITY_LEVELS) - 1) for i, level in enumerate(SENIORITY_LEVELS)}
+SENIORITY_SCORES = {
+    level: i / (len(SENIORITY_LEVELS) - 1) for i, level in enumerate(SENIORITY_LEVELS)
+}
 
 CONFIDENCE_LABELS = [
     (0.80, "Excellent"),
@@ -93,7 +94,7 @@ def _keyword_counts(text: str) -> Counter:
 
 
 def _skill_overlap_score(
-    jd_skills: list[SkillEntry],
+    jd_skills: Sequence[SkillEntry],
     resume_skills: list[str],
 ) -> tuple[float, list[str], list[str]]:
     if not jd_skills:
@@ -185,7 +186,7 @@ def _min_mentions(importance: float) -> int:
 
 
 def _keyword_density_score(
-    jd_skills: list[SkillEntry],
+    jd_skills: Sequence[SkillEntry],
     resume_text: str | None,
 ) -> float:
     if not jd_skills or not resume_text:
@@ -223,7 +224,7 @@ def _education_match(
 
 
 def _missing_penalty(
-    jd_skills: list[SkillEntry],
+    jd_skills: Sequence[SkillEntry],
     missing_skills: list[str],
 ) -> float:
     if not jd_skills:
@@ -272,7 +273,7 @@ def match_resume_to_job(
     resume_years: float | None = None,
     resume_has_degree: bool = False,
     # JD data
-    jd_skills: list[SkillEntry],
+    jd_skills: Sequence[SkillEntry],
     jd_text: str = "",
     jd_role_profile: str | None = None,
     jd_seniority: str | None = None,

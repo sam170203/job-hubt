@@ -158,18 +158,3 @@ def _run_due_sources(
             log.error("Source %s failed (%d): %s", source_name, src_state.consecutive_failures, e)
             ran_any = True
     return ran_any
-
-
-def _stub_source(name: str) -> SourceFn:
-    def _run() -> dict:
-        log.info("Stub source %s would fetch jobs now", name)
-        return {"source": name, "jobs_found": 0, "jobs_new": 0}
-    return _run
-
-
-if __name__ == "__main__":
-    import sys
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    once = "--once" in sys.argv
-    stubs = {name: _stub_source(name) for name in DEFAULT_INTERVALS}
-    run_scheduler_loop(stubs, once=once)

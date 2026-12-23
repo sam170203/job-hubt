@@ -1,6 +1,12 @@
 """Tests for the resume-job matching engine."""
 
+from __future__ import annotations
+
+import pytest
+
 from job_hunt.intelligence.match_engine import (
+    MatchResult,
+    ScoredResume,
     _confidence_label,
     _education_match,
     _experience_alignment,
@@ -12,8 +18,6 @@ from job_hunt.intelligence.match_engine import (
     compute_ats_score,
     match_resume_to_job,
     rank_resumes,
-    ScoredResume,
-    MatchResult,
 )
 
 
@@ -251,4 +255,3 @@ def test_rank_resumes():
     assert ranked[1].resume_id == "2"
 
 
-import pytest

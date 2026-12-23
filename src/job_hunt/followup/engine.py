@@ -12,9 +12,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from job_hunt.db import session_scope
 from job_hunt.followup.templates import followup_one, followup_two
@@ -78,7 +79,7 @@ def get_eligible(
     return results
 
 
-def _query_priority_1(session, now: datetime, limit: int) -> list[EligibleFollowUp]:
+def _query_priority_1(session: Session, now: datetime, limit: int) -> list[EligibleFollowUp]:
     """Day 7-10, no reply, no follow-up sent."""
     cutoff_start = now - timedelta(days=10)
     cutoff_end = now - timedelta(days=7)
@@ -108,7 +109,7 @@ def _query_priority_1(session, now: datetime, limit: int) -> list[EligibleFollow
     ]
 
 
-def _query_priority_2(session, now: datetime, limit: int) -> list[EligibleFollowUp]:
+def _query_priority_2(session: Session, now: datetime, limit: int) -> list[EligibleFollowUp]:
     """Follow-up #1 sent >5d ago, no reply yet."""
     cutoff_lo = now - timedelta(days=14)  # oldest acceptable followup (sent at most 14d ago)
     cutoff_hi = now - timedelta(days=6)   # most recent acceptable (sent at least 6d ago)
@@ -137,7 +138,7 @@ def _query_priority_2(session, now: datetime, limit: int) -> list[EligibleFollow
     ]
 
 
-def _query_priority_3(session, now: datetime, limit: int) -> list[EligibleFollowUp]:
+def _query_priority_3(session: Session, now: datetime, limit: int) -> list[EligibleFollowUp]:
     """Interview stage, no date set >5d — scheduling nudge."""
     from sqlalchemy import exists, not_
 
@@ -175,7 +176,7 @@ def _query_priority_3(session, now: datetime, limit: int) -> list[EligibleFollow
     ]
 
 
-def _query_priority_4(session, now: datetime, limit: int) -> list[EligibleFollowUp]:
+def _query_priority_4(session: Session, now: datetime, limit: int) -> list[EligibleFollowUp]:
     """Stale >21d, no reply, no follow-up or follow-up sent >7d ago."""
     cutoff = now - timedelta(days=21)
     stmt = (
@@ -203,7 +204,7 @@ def _query_priority_4(session, now: datetime, limit: int) -> list[EligibleFollow
     ]
 
 
-def _build_eligible(row, priority: FollowUpPriority, reason: str) -> EligibleFollowUp:
+def _build_eligible(row: Any, priority: FollowUpPriority, reason: str) -> EligibleFollowUp:
     now = datetime.utcnow()
     applied_at = row.applied_at
     followup_sent_at = row.followup_sent_at

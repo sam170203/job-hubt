@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
 
-from job_hunt.models import Base, Resume
+from job_hunt.models import Base
 
 
 @pytest.fixture
@@ -23,9 +21,10 @@ def db_engine(tmp_data_dir):
 
 @pytest.fixture
 def client(db_engine, tmp_data_dir):
+    from sqlalchemy.orm import sessionmaker
+
     from job_hunt.api import app as app_module
     from job_hunt.api.deps import get_db
-    from sqlalchemy.orm import sessionmaker
 
     SL = sessionmaker(bind=db_engine)
 

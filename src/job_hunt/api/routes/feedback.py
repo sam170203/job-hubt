@@ -1,7 +1,7 @@
 """Feedback collection endpoints: outcome, rejection, interview rounds, offers.
 
 Canonical endpoints are addressed by ``db:<job_id>`` and always target the
-TrackerState record (see ``ensure_tracker_state``). Legacy endpoints that
+TrackerState record (see ``get_or_create_state``). Legacy endpoints that
 target numeric ``Application`` ids are preserved under the ``/legacy/`` prefix.
 """
 
@@ -14,7 +14,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from job_hunt.api.deps import get_db
-from job_hunt.api.routes.applications import ensure_tracker_state
 from job_hunt.api.schemas import (
     InterviewRoundPatchRequest,
     InterviewRoundRequest,
@@ -26,7 +25,15 @@ from job_hunt.api.schemas import (
     RejectionRequest,
     RejectionResponse,
 )
-from job_hunt.models import Application, InterviewRound, Job, Offer, RejectionDetail
+from job_hunt.models import (
+    Application,
+    InterviewRound,
+    Job,
+    Offer,
+    RejectionDetail,
+    TrackerState,
+)
+from job_hunt.tracker.service import get_or_create_state, tracked_change
 
 router = APIRouter()
 
@@ -49,10 +56,9 @@ def _get_job(db: Session, job_id: str) -> Job:
     return job
 
 
-def _parse_dt(value: str | None) -> datetime | None:
-    if value is None:
-        return None
-    return datetime.fromisoformat(value.rstrip("Z"))
+def _state(db: Session, job: Job) -> TrackerState:
+    """Recording feedback on a job means the user is tracking it."""
+    return get_or_create_state(db, job.id, stage="Interested")
 
 
 def _rejection_response(detail: RejectionDetail) -> dict:
@@ -118,18 +124,17 @@ def set_outcome(
     db: Session = Depends(get_db),
 ) -> dict:
     job = _get_job(db, job_id)
-    ts = ensure_tracker_state(db, job.id)
-    ts.stage = body.stage
-    if body.savedAt is not None:
-        ts.saved_at = _parse_dt(body.savedAt)
-    if body.appliedAt is not None:
-        ts.applied_at = _parse_dt(body.appliedAt)
-    if body.resumeVersion is not None:
-        ts.resume_version = body.resumeVersion
-    if body.position is not None:
-        ts.position = body.position
-    ts.updated_at = datetime.utcnow()
-    db.flush()
+    ts = _state(db, job)
+    with tracked_change(db, ts):
+        ts.stage = body.stage
+        if body.savedAt is not None:
+            ts.saved_at = body.savedAt
+        if body.appliedAt is not None:
+            ts.applied_at = body.appliedAt
+        if body.resumeVersion is not None:
+            ts.resume_version = body.resumeVersion
+        if body.position is not None:
+            ts.position = body.position
     return {
         "ok": True,
         "jobId": f"db:{job.id}",
@@ -145,7 +150,7 @@ def record_rejection(
     db: Session = Depends(get_db),
 ) -> dict:
     job = _get_job(db, job_id)
-    ts = ensure_tracker_state(db, job.id)
+    ts = _state(db, job)
     detail = RejectionDetail(
         tracker_state_id=ts.id,
         stage=body.stage,
@@ -172,12 +177,12 @@ def add_interview_round(
     db: Session = Depends(get_db),
 ) -> dict:
     job = _get_job(db, job_id)
-    ts = ensure_tracker_state(db, job.id)
+    ts = _state(db, job)
     ir = InterviewRound(
         tracker_state_id=ts.id,
         round_number=body.roundNumber,
         round_type=body.roundType,
-        scheduled_at=_parse_dt(body.scheduledAt),
+        scheduled_at=body.scheduledAt,
         duration_minutes=body.durationMinutes,
         interviewers=body.interviewers,
         topics_covered=body.topicsCovered,
@@ -187,8 +192,8 @@ def add_interview_round(
         notes=body.notes,
         created_at=datetime.utcnow(),
     )
-    db.add(ir)
-    db.flush()
+    with tracked_change(db, ts):
+        db.add(ir)
     return _interview_round_response(ir)
 
 
@@ -199,7 +204,7 @@ def record_offer(
     db: Session = Depends(get_db),
 ) -> dict:
     job = _get_job(db, job_id)
-    ts = ensure_tracker_state(db, job.id)
+    ts = _state(db, job)
     offer = Offer(
         tracker_state_id=ts.id,
         salary_base=body.salaryBase,
@@ -208,15 +213,15 @@ def record_offer(
         equity_type=body.equityType,
         signing_bonus=body.signingBonus,
         benefits_notes=body.benefitsNotes,
-        deadline=_parse_dt(body.deadline),
+        deadline=body.deadline,
         decision=body.decision,
         decision_reason=body.decisionReason,
         counter_attempted=body.counterAttempted,
         counter_result=body.counterResult,
         created_at=datetime.utcnow(),
     )
-    db.add(offer)
-    db.flush()
+    with tracked_change(db, ts):
+        db.add(offer)
     return _offer_response(offer)
 
 
@@ -275,9 +280,9 @@ def legacy_set_outcome(
     app = _get_app(db, application_id)
     app.stage = body.stage
     if body.savedAt is not None:
-        app.saved_at = _parse_dt(body.savedAt)
+        app.saved_at = body.savedAt
     if body.appliedAt is not None:
-        app.applied_at = _parse_dt(body.appliedAt)
+        app.applied_at = body.appliedAt
     if body.resumeVersion is not None:
         app.resume_variant = body.resumeVersion
     if body.position is not None:
@@ -338,7 +343,7 @@ def legacy_add_interview_round(
         application_id=application_id,
         round_number=body.roundNumber,
         round_type=body.roundType,
-        scheduled_at=_parse_dt(body.scheduledAt),
+        scheduled_at=body.scheduledAt,
         duration_minutes=body.durationMinutes,
         interviewers=body.interviewers,
         topics_covered=body.topicsCovered,
@@ -371,7 +376,7 @@ def legacy_record_offer(
         equity_type=body.equityType,
         signing_bonus=body.signingBonus,
         benefits_notes=body.benefitsNotes,
-        deadline=_parse_dt(body.deadline),
+        deadline=body.deadline,
         decision=body.decision,
         decision_reason=body.decisionReason,
         counter_attempted=body.counterAttempted,

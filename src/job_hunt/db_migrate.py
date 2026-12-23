@@ -221,7 +221,9 @@ def m6_add_tracker_outcome_data(conn: Connection) -> None:
 
 def m7_add_tracker_feedback_links(conn: Connection) -> None:
     for table in ("rejection_details", "interview_rounds", "offers"):
-        _add_col_if_missing(conn, table, "tracker_state_id", "INTEGER REFERENCES tracker_states(id)")
+        _add_col_if_missing(
+            conn, table, "tracker_state_id", "INTEGER REFERENCES tracker_states(id)"
+        )
 
 
 def m8_daily_workflow(conn: Connection) -> None:

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import timedelta
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from job_hunt.api.deps import get_db
-from job_hunt.api.routes.applications import _to_response as _tracker_to_response
+from job_hunt.api.routes.applications import to_state_response
 from job_hunt.api.schemas import (
     JobMatchResponse,
     JobResponse,
@@ -19,6 +20,7 @@ from job_hunt.api.schemas import (
     SyncStatusResponse,
     TodayQueueItem,
 )
+from job_hunt.clock import utcnow
 from job_hunt.intelligence.match_engine import (
     ScoredResume,
     match_resume_to_job,
@@ -35,7 +37,6 @@ def _extract_tagline(jd_text: str | None) -> str:
         return ""
     text = jd_text.strip()
     # Split on ". " or "\n" and find first sentence 20-120 chars
-    import re
     parts = re.split(r"\.\s+|\n", text)
     for part in parts:
         part = part.strip()
@@ -54,11 +55,11 @@ def _to_response(job: Job) -> JobResponse:
         company=job.company,
         title=job.title,
         location=job.location or "Unknown",
-        country=job.country or "US",
+        country=job.country,
         salary=None,
-        workMode=job.work_mode or "onsite",
-        tier=job.company_tier or "startup",
-        matchScore=job.match_score if job.match_score is not None else 0.70,
+        workMode=job.work_mode,
+        tier=job.company_tier,
+        matchScore=job.match_score,
         skills=job.tech_tags or [],
         postedAt=posted,
         source=job.source,
@@ -79,9 +80,7 @@ def list_jobs(
     stmt = select(Job).where(Job.hidden == False)  # noqa: E712
     if q:
         pattern = f"%{q}%"
-        stmt = stmt.where(
-            Job.company.ilike(pattern) | Job.title.ilike(pattern)
-        )
+        stmt = stmt.where(Job.company.ilike(pattern) | Job.title.ilike(pattern))
     stmt = stmt.order_by(Job.scraped_at.desc()).offset(offset).limit(limit)
     jobs = db.execute(stmt).scalars().all()
     return [_to_response(j) for j in jobs]
@@ -104,7 +103,7 @@ def sync_status(db: Session = Depends(get_db)) -> SyncStatusResponse:
     if last_sync_dt is not None:
         last_sync = last_sync_dt.isoformat() + "Z"
 
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+    cutoff = utcnow() - timedelta(hours=24)
     new_today: int = db.execute(
         select(func.count()).select_from(Job).where(Job.scraped_at >= cutoff)
     ).scalar_one()
@@ -121,9 +120,13 @@ def match_job_to_resumes(
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    resumes = db.execute(
-        select(Resume).where(Resume.is_active == True)  # noqa: E712
-    ).scalars().all()
+    resumes = (
+        db.execute(
+            select(Resume).where(Resume.is_active == True)  # noqa: E712
+        )
+        .scalars()
+        .all()
+    )
 
     if not resumes:
         return JobMatchResponse(matches=[])
@@ -178,11 +181,15 @@ def get_recommendation(
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    resumes = db.execute(
-        select(Resume).where(Resume.is_active == True)  # noqa: E712
-    ).scalars().all()
+    resumes = (
+        db.execute(
+            select(Resume).where(Resume.is_active == True)  # noqa: E712
+        )
+        .scalars()
+        .all()
+    )
     tracker_state = db.scalar(select(TrackerState).where(TrackerState.job_id == job.id))
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = utcnow()
 
     rec = recommend_job(job, resumes, tracker_state, now)
 
@@ -203,21 +210,27 @@ def today_queue(
     limit: int = Query(15, ge=1, le=50),
     db: Session = Depends(get_db),
 ) -> list[TodayQueueItem]:
-    jobs = db.execute(
-        select(Job).where(Job.hidden == False)  # noqa: E712
-    ).scalars().all()
-    resumes = db.execute(
-        select(Resume).where(Resume.is_active == True)  # noqa: E712
-    ).scalars().all()
-    states = {
-        ts.job_id: ts for ts in db.execute(select(TrackerState)).scalars().all()
-    }
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    jobs = (
+        db.execute(
+            select(Job).where(Job.hidden == False)  # noqa: E712
+        )
+        .scalars()
+        .all()
+    )
+    resumes = (
+        db.execute(
+            select(Resume).where(Resume.is_active == True)  # noqa: E712
+        )
+        .scalars()
+        .all()
+    )
+    states = {ts.job_id: ts for ts in db.execute(select(TrackerState)).scalars().all()}
+    now = utcnow()
 
     items: list[TodayQueueItem] = []
     for job in jobs:
         ts = states.get(job.id)
-        if ts is not None and ts.hidden:
+        if ts is not None and (ts.hidden or (ts.snoozed_until and ts.snoozed_until > now)):
             continue
 
         rec = recommend_job(job, resumes, tracker_state=ts, now=now)
@@ -237,7 +250,7 @@ def today_queue(
                     bestResumeId=rec.best_resume_id,
                     bestResumeName=rec.best_resume_name,
                 ),
-                state=_tracker_to_response(ts) if ts is not None else None,
+                state=to_state_response(ts) if ts is not None else None,
             )
         )
 

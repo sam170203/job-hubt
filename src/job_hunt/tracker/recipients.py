@@ -45,12 +45,12 @@ def resolve_recruiter_email(
         if email and _reachable(email):
             return email, name
 
-    stmt = (
+    contacts = (
         select(Contact.name, Contact.email)
         .where(Contact.company.ilike(f"%{company}%"), Contact.email.isnot(None))
         .limit(5)
     )
-    for name, email in session.execute(stmt).all():
+    for name, email in session.execute(contacts).all():
         if email and _reachable(email):
             return email, name
 

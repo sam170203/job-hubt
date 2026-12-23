@@ -5,17 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select as sa_select
 
 from job_hunt.db import init_db, session_scope
 from job_hunt.followup.engine import (
-    EligibleFollowUp,
+    dry_run_summary,
     get_eligible,
     mark_ghosted,
     send_follow_up,
-    dry_run_summary,
 )
-from sqlalchemy import select as sa_select
-
 from job_hunt.models import Application, Job, RejectionDetail
 
 
@@ -195,9 +193,8 @@ class TestSendFollowUp:
     def test_send_updates_followup_sent_at(self):
         jid = _make_job()
         app_id = _make_app(job_id=jid, applied_days_ago=8)
-        eligible = get_eligible(priority=1)
-        # This will try to actually send but fail (no Gmail credentials).
-        # It should return False but we check the side effect is not applied.
+        # No Gmail credentials here: nothing is sent, so nothing may be recorded.
+        assert send_follow_up(get_eligible(priority=1)[0]) == "failed"
         with session_scope() as s:
             a = s.get(Application, app_id)
             assert a is not None

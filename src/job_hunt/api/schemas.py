@@ -2,7 +2,26 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+import json
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+
+from job_hunt.clock import UtcDatetime
+from job_hunt.tracker.stages import Stage
+
+
+def _json_object(value: str) -> str:
+    try:
+        parsed = json.loads(value)
+    except ValueError as exc:
+        raise ValueError("must be valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("must be a JSON object")
+    return value
+
+
+JsonObjectStr = Annotated[str, Field(max_length=100_000), AfterValidator(_json_object)]
 
 
 class JobResponse(BaseModel):
@@ -10,11 +29,11 @@ class JobResponse(BaseModel):
     company: str
     title: str
     location: str
-    country: str
+    country: str | None
     salary: str | None
-    workMode: str
-    tier: str
-    matchScore: float
+    workMode: str | None
+    tier: str | None
+    matchScore: float | None
     skills: list[str]
     postedAt: str
     source: str
@@ -28,7 +47,7 @@ class JobResponse(BaseModel):
 
 class ApplicationStateResponse(BaseModel):
     jobId: str
-    stage: str
+    stage: str | None
     savedAt: str | None
     appliedAt: str | None
     resumeVersion: str | None
@@ -36,31 +55,38 @@ class ApplicationStateResponse(BaseModel):
     hidden: bool
     position: int
     outcomeData: str | None = None
+    snoozedUntil: str | None = None
 
     model_config = {"from_attributes": True}
 
 
 class UpsertApplicationRequest(BaseModel):
     jobId: str
-    stage: str
-    savedAt: str | None = None
-    appliedAt: str | None = None
-    resumeVersion: str | None = None
+    stage: Stage | None = None
+    savedAt: UtcDatetime | None = None
+    appliedAt: UtcDatetime | None = None
+    resumeVersion: str | None = Field(default=None, max_length=64)
     resumeId: str | None = None
     hidden: bool = False
     position: int = 1
-    outcomeData: str | None = None
+    outcomeData: JsonObjectStr | None = None
 
 
 class PatchApplicationRequest(BaseModel):
-    stage: str | None = None
-    savedAt: str | None = None
-    appliedAt: str | None = None
-    resumeVersion: str | None = None
+    """Only the fields present in the request are changed; ``null`` clears one."""
+
+    stage: Stage | None = None
+    savedAt: UtcDatetime | None = None
+    appliedAt: UtcDatetime | None = None
+    resumeVersion: str | None = Field(default=None, max_length=64)
     resumeId: str | None = None
     hidden: bool | None = None
     position: int | None = None
-    outcomeData: str | None = None
+    outcomeData: JsonObjectStr | None = None
+
+
+class SnoozeRequest(BaseModel):
+    until: UtcDatetime | None
 
 
 class SyncStatusResponse(BaseModel):
@@ -73,9 +99,9 @@ class SyncStatusResponse(BaseModel):
 
 
 class OutcomeRequest(BaseModel):
-    stage: str
-    savedAt: str | None = None
-    appliedAt: str | None = None
+    stage: Stage
+    savedAt: UtcDatetime | None = None
+    appliedAt: UtcDatetime | None = None
     resumeVersion: str | None = None
     position: int | None = None
 
@@ -105,7 +131,7 @@ class RejectionResponse(BaseModel):
 class InterviewRoundRequest(BaseModel):
     roundNumber: int
     roundType: str | None = None
-    scheduledAt: str | None = None
+    scheduledAt: UtcDatetime | None = None
     durationMinutes: int | None = None
     interviewers: str | None = None
     topicsCovered: str | None = None
@@ -147,7 +173,7 @@ class OfferRequest(BaseModel):
     equityType: str | None = None
     signingBonus: int | None = None
     benefitsNotes: str | None = None
-    deadline: str | None = None
+    deadline: UtcDatetime | None = None
     decision: str | None = None
     decisionReason: str | None = None
     counterAttempted: bool = False
@@ -209,10 +235,15 @@ class ResumePatchRequest(BaseModel):
     roleProfile: str | None = None
 
 
+class JdSkill(BaseModel):
+    name: str
+    importance: float = Field(default=0.5, ge=0, le=1)
+
+
 class ResumeMatchRequest(BaseModel):
     resumeId: str
     jobId: str
-    jdSkills: list[dict] = []
+    jdSkills: list[JdSkill] = []
     jdText: str = ""
     jdRoleProfile: str | None = None
     jdSeniority: str | None = None
@@ -283,3 +314,102 @@ class ResumeParsingResponse(BaseModel):
     extractedSkills: list[str]
     keywords: list[ResumeKeywordCount]
     roleProfile: str
+
+
+# ── Reminders, drafts, weekly review ──────────────────────────────────────
+
+
+class ReminderResponse(BaseModel):
+    id: int
+    jobId: str
+    company: str
+    title: str
+    kind: str
+    note: str
+    dueAt: str
+    snoozedUntil: str | None
+    status: str
+
+
+class CreateReminderRequest(BaseModel):
+    jobId: str
+    dueAt: UtcDatetime
+    note: str = Field(min_length=1, max_length=500)
+
+
+class ReminderActionRequest(BaseModel):
+    action: Literal["done", "dismiss", "snooze"]
+    until: UtcDatetime | None = None
+
+
+class CreateDraftRequest(BaseModel):
+    jobId: str
+    kind: Literal["follow_up_1", "follow_up_2", "scheduling", "outreach"]
+
+
+class PatchDraftRequest(BaseModel):
+    recipient: str | None = Field(default=None, max_length=320)
+    subject: str | None = Field(default=None, max_length=300)
+    body: str | None = Field(default=None, max_length=20_000)
+
+
+class ResolveDraftRequest(BaseModel):
+    sent: bool
+
+
+class DraftResponse(BaseModel):
+    id: int
+    jobId: str
+    company: str
+    title: str
+    kind: str
+    recipient: str | None
+    subject: str
+    body: str
+    status: str
+    error: str | None
+    updatedAt: str
+    sentAt: str | None
+
+
+class GmailStatusResponse(BaseModel):
+    canSend: bool
+    reason: str | None
+
+
+class ResumeWeekResponse(BaseModel):
+    resumeId: str
+    name: str
+    applied: int
+
+
+class WeeklyReviewResponse(BaseModel):
+    weekStart: str
+    weekEnd: str
+    saved: int
+    applied: int
+    skipped: int
+    responses: int
+    interviews: int
+    offers: int
+    rejections: int
+    followUpsSent: int
+    remindersDone: int
+    appliedByDay: list[int]
+    resumes: list[ResumeWeekResponse]
+    appliedTotal: int
+    respondedTotal: int
+
+
+# ── Skills ────────────────────────────────────────────────────────────────
+
+SkillName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class CreateSkillRequest(BaseModel):
+    skillName: SkillName
+
+
+class PatchSkillRequest(BaseModel):
+    skillName: SkillName | None = None
+    stars: int | None = None

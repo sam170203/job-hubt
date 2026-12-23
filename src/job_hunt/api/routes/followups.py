@@ -1,10 +1,21 @@
-"""Follow-up API endpoints — used by the Next.js Today view."""
+"""Follow-up API endpoints — legacy ``applications`` rows (Streamlit, CLI).
+
+The website uses reminders and drafts, which follow the tracker state."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Literal
 
-from job_hunt.followup import EligibleFollowUp, get_eligible, mark_ghosted, send_follow_up
+from fastapi import APIRouter, HTTPException, Query
+
+from job_hunt.followup import (
+    EligibleFollowUp,
+    FollowUpPriority,
+    get_eligible,
+    mark_ghosted,
+    send_follow_up,
+)
+from job_hunt.followup.gmail_send import is_valid_email
 
 router = APIRouter()
 
@@ -26,7 +37,9 @@ def _to_dict(e: EligibleFollowUp) -> dict:
 
 
 @router.get("/api/followups")
-def list_followups(priority: int | None = None, limit: int = 20) -> dict:
+def list_followups(
+    priority: Literal[1, 2, 3, 4] | None = None, limit: int = Query(20, ge=1, le=200)
+) -> dict:
     """List eligible follow-ups, grouped by priority."""
     eligible = get_eligible(priority=priority, limit=limit)
     groups: dict[str, list[dict]] = {"p1": [], "p2": [], "p3": [], "p4": []}
@@ -40,23 +53,24 @@ def list_followups(priority: int | None = None, limit: int = 20) -> dict:
     }
 
 
+def _find(application_id: int, priority: FollowUpPriority | None = None) -> EligibleFollowUp:
+    for item in get_eligible(priority=priority, limit=1000):
+        if item.application_id == application_id:
+            return item
+    raise HTTPException(status_code=409, detail="This application is not due for that action")
+
+
 @router.post("/api/followups/{application_id}/send")
-def send_followup(application_id: int, contact_email: str | None = None) -> dict:
-    """Send a follow-up for a specific application."""
-    eligible = get_eligible(limit=100)
-    target = next((e for e in eligible if e.application_id == application_id), None)
-    if target is None:
-        return {"ok": False, "error": "Application not eligible for follow-up"}
-    ok = send_follow_up(target, contact_email=contact_email)
-    return {"ok": ok}
+def send_followup(application_id: int, contact_email: str) -> dict:
+    """Send a follow-up for a legacy application. The address is required."""
+    if not is_valid_email(contact_email):
+        raise HTTPException(status_code=422, detail="That email address is not valid")
+    if send_follow_up(_find(application_id), contact_email=contact_email) != "sent":
+        raise HTTPException(status_code=502, detail="The email was not confirmed as sent")
+    return {"ok": True}
 
 
 @router.post("/api/followups/{application_id}/ghost")
 def ghost_application(application_id: int) -> dict:
-    """Mark a specific application as ghosted."""
-    eligible = get_eligible(priority=4, limit=100)
-    target = next((e for e in eligible if e.application_id == application_id), None)
-    if target is None:
-        return {"ok": False, "error": "Application not eligible for ghosting"}
-    ok = mark_ghosted(target)
-    return {"ok": ok}
+    """Mark a legacy application as ghosted."""
+    return {"ok": mark_ghosted(_find(application_id, priority=4))}
